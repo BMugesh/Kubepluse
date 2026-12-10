@@ -1,0 +1,88 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chaos-engine
+  namespace: kubepulse
+  labels:
+    app: chaos-engine
+    app.kubernetes.io/name: chaos-engine
+    app.kubernetes.io/part-of: kubepulse
+    app.kubernetes.io/version: "1.0.0"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: chaos-engine
+  template:
+    metadata:
+      labels:
+        app: chaos-engine
+        app.kubernetes.io/name: chaos-engine
+        app.kubernetes.io/part-of: kubepulse
+        app.kubernetes.io/version: "1.0.0"
+    spec:
+      serviceAccountName: chaos-engine
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: chaos-engine
+          image: chaos-engine:1.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8081
+              protocol: TCP
+          env:
+            - name: SERVER_PORT
+              value: "8081"
+            - name: TARGET_NAMESPACE
+              value: "kubepulse"
+            - name: TARGET_DEPLOYMENT
+              value: "victim-service"
+            - name: TARGET_LABEL
+              value: "app=victim-service"
+            - name: TARGET_DESIRED_REPLICAS
+              value: "3"
+            - name: CHAOS_MINIMUM_HEALTHY_REPLICAS
+              value: "2"
+            - name: CHAOS_MAXIMUM_DISRUPTIONS
+              value: "1"
+            - name: CHAOS_RECOVERY_TIMEOUT_SECONDS
+              value: "60"
+            - name: CHAOS_POLLING_INTERVAL_MS
+              value: "1000"
+          resources:
+            requests:
+              cpu: 150m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3

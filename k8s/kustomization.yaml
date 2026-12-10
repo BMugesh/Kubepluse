@@ -7,3 +7,6 @@ resources:
   - namespace.yaml
   - victim-deployment.yaml
   - victim-service.yaml
+  - chaos-engine-rbac.yaml
+  - chaos-engine-deployment.yaml
+  - chaos-engine-service.yaml

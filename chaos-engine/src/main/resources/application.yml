@@ -1,0 +1,43 @@
+spring:
+  application:
+    name: chaos-engine
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+server:
+  port: ${SERVER_PORT:8081}
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: always
+  health:
+    livenessstate:
+      enabled: true
+    readinessstate:
+      enabled: true
+
+target:
+  namespace: ${TARGET_NAMESPACE:kubepulse}
+  deployment: ${TARGET_DEPLOYMENT:victim-service}
+  label: ${TARGET_LABEL:app=victim-service}
+  desired-replicas: ${TARGET_DESIRED_REPLICAS:3}
+
+chaos:
+  minimum-healthy-replicas: ${CHAOS_MINIMUM_HEALTHY_REPLICAS:2}
+  maximum-disruptions: ${CHAOS_MAXIMUM_DISRUPTIONS:1}
+  recovery-timeout-seconds: ${CHAOS_RECOVERY_TIMEOUT_SECONDS:60}
+  polling-interval-milliseconds: ${CHAOS_POLLING_INTERVAL_MS:1000}
+  termination-grace-period-seconds: ${CHAOS_TERMINATION_GRACE_PERIOD_SECONDS:30}
+  max-history-size: ${CHAOS_MAX_HISTORY_SIZE:50}
+
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %-5level [%thread] %logger{36} - %msg%n"

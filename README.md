@@ -1,10 +1,13 @@
-# KubePulse — Phase 1: Local Kubernetes Infrastructure & Self-Healing Foundation
+# KubePulse — Kubernetes Self-Healing & Java Chaos Engine
 
 ## 1. Project Introduction
 
 **KubePulse** is a self-healing chaos engineering and live incident response platform designed to deliberately introduce controlled failures into distributed systems, observe system behaviour, measure recovery time, and verify infrastructure resilience.
 
-**Phase 1** establishes the foundational infrastructure and target microservice (`victim-service`). It deliberately excludes the Chaos Engine, Node.js telemetry collector, MongoDB persistence, React dashboard, and Jenkins CI/CD pipeline—those build directly on top of this validated Kubernetes foundation in subsequent phases.
+- **Phase 1 (Complete):** Foundational target microservice (`victim-service`), Docker packaging, 3-replica Kubernetes deployment in `kubepulse`, health probes, ClusterIP routing, and manual self-healing verification.
+- **Phase 2 (Complete & Verified In-Cluster):** Standalone Java **`chaos-engine`** microservice using the Fabric8 Kubernetes Client to discover target pods, enforce safety policies, trigger controlled pod deletion via REST API, track replacement readiness, and measure recovery time (`System.nanoTime()`).
+
+> **Future Phases (Not Implemented Yet):** Node.js telemetry hub, MongoDB incident persistence, Socket.io streaming, React dashboard, CPU/network chaos, and Jenkins CI/CD resilience gates.
 
 ---
 
@@ -36,16 +39,17 @@ Phase 1 delivers and validates:
 
 ## 4. Technology Stack
 
-| Layer | Technology (Phase 1) |
+| Layer | Technology (Phase 1 & Phase 2) |
 | :--- | :--- |
 | Language & Runtime | Java 21 LTS (Eclipse Temurin in Docker; compiled with `--release 21`) |
-| Framework | Spring Boot 3.5.16 (`spring-boot-starter-web`, `spring-boot-starter-actuator`) |
+| Microservice Framework | Spring Boot 3.5.16 (`spring-boot-starter-web`, `spring-boot-starter-actuator`, `spring-boot-starter-validation`) |
+| Kubernetes Integration | Fabric8 Kubernetes Client `7.9.0` & `kubernetes-server-mock` |
 | Build Tool | Apache Maven (`3.9.16` via included Maven Wrapper `mvnw.cmd` / `mvnw`) |
-| Containerization | Docker Desktop (`victim-service:1.0.0`, multi-stage build on `eclipse-temurin:21-jre-alpine`) |
-| Orchestration | Kubernetes via Minikube (Docker driver), `kubectl`, Kustomize |
-| Automation | Windows PowerShell (`setup.ps1`, `deploy.ps1`, `verify.ps1`, `cleanup.ps1`) |
+| Containerization | Docker Desktop (`victim-service:1.0.0`, `chaos-engine:1.0.0`, multi-stage `eclipse-temurin:21-jre-alpine`) |
+| Orchestration | Kubernetes via Minikube (Docker driver), `kubectl`, Kustomize, least-privilege RBAC |
+| Automation | Windows PowerShell (`setup.ps1`, `deploy.ps1`, `verify.ps1`, `deploy-chaos-engine.ps1`, `verify-chaos-engine.ps1`, `run-chaos-experiment.ps1`, `cleanup.ps1`) |
 
-> **Future Phases (Not Implemented in Phase 1):** Java Chaos Engine (Fabric8 Kubernetes Client), Node.js + Socket.io telemetry, MongoDB incident store, React dashboard, and Jenkins resilience gates.
+> **Future Phases:** Node.js + Socket.io telemetry, MongoDB incident persistence, React dashboard, and Jenkins resilience gates.
 
 ---
 
@@ -73,47 +77,47 @@ For a deeper explanation of how Docker, Deployments, ReplicaSets, Pods, Probes, 
 
 ```text
 Kubepluse/
-├── victim-service/
-│   ├── .mvn/wrapper/
-│   │   └── maven-wrapper.properties
-│   ├── src/
-│   │   ├── main/
-│   │   │   ├── java/com/kubepulse/victim/
-│   │   │   │   ├── VictimServiceApplication.java
-│   │   │   │   ├── controller/
-│   │   │   │   │   └── VictimController.java
-│   │   │   │   ├── model/
-│   │   │   │   │   ├── GreetingResponse.java
-│   │   │   │   │   ├── ServiceInfoResponse.java
-│   │   │   │   │   └── ServiceStatusResponse.java
-│   │   │   │   └── service/
-│   │   │   │       └── SystemInfoService.java
-│   │   │   └── resources/
-│   │   │       └── application.properties
-│   │   └── test/java/com/kubepulse/victim/
-│   │       ├── VictimServiceApplicationTests.java
-│   │       ├── controller/
-│   │       │   └── VictimControllerTest.java
-│   │       └── service/
-│   │           └── SystemInfoServiceTest.java
+├── victim-service/                 # Phase 1 target microservice (:8080)
+│   ├── src/...
 │   ├── .dockerignore
 │   ├── Dockerfile
-│   ├── mvnw
-│   ├── mvnw.cmd
+│   ├── mvnw / mvnw.cmd
+│   └── pom.xml
+├── chaos-engine/                   # Phase 2 Java Chaos Engine (:8081)
+│   ├── src/main/java/com/kubepulse/chaos/
+│   │   ├── ChaosEngineApplication.java
+│   │   ├── config/ (KubernetesConfig, TargetProperties, ChaosProperties)
+│   │   ├── controller/ChaosController.java
+│   │   ├── dto/ (ChaosRequest, ChaosResponse, ChaosHealthResponse, PodInfo, PodDiscoveryResponse, ExperimentResult, ErrorResponse)
+│   │   ├── exception/ (ChaosException, GlobalExceptionHandler)
+│   │   ├── model/ (ChaosExperiment, ExperimentStatus)
+│   │   └── service/ (ChaosService, PodDiscoveryService, SafetyPolicyService, PodTerminationService, RecoveryMonitorService)
+│   ├── src/main/resources/application.yml
+│   ├── src/test/...
+│   ├── .dockerignore
+│   ├── Dockerfile
+│   ├── mvnw / mvnw.cmd
 │   └── pom.xml
 ├── k8s/
+│   ├── chaos-engine-deployment.yaml
+│   ├── chaos-engine-rbac.yaml
+│   ├── chaos-engine-service.yaml
 │   ├── kustomization.yaml
 │   ├── namespace.yaml
 │   ├── victim-deployment.yaml
 │   └── victim-service.yaml
 ├── scripts/
 │   ├── cleanup.ps1
+│   ├── deploy-chaos-engine.ps1
 │   ├── deploy.ps1
+│   ├── run-chaos-experiment.ps1
 │   ├── setup.ps1
+│   ├── verify-chaos-engine.ps1
 │   └── verify.ps1
 ├── docs/
 │   ├── architecture.md
-│   └── phase-1-testing.md
+│   ├── phase-1-testing.md
+│   └── phase-2-chaos-engine.md
 ├── .gitignore
 └── README.md
 ```
@@ -372,3 +376,90 @@ To also delete the Minikube cluster completely:
 - [x] PowerShell scripts (`setup.ps1`, `deploy.ps1`, `verify.ps1`, `cleanup.ps1`) created
 - [x] Architecture and Phase 1 testing documentation created
 - [x] Live Docker container execution & Minikube self-healing validation verified (see [docs/phase-1-testing.md](docs/phase-1-testing.md))
+
+---
+
+## 18. Phase 2: Java Chaos Engine (`chaos-engine`)
+
+### Overview & Safety Architecture
+
+`chaos-engine` (`port 8081`) connects to Kubernetes via Fabric8 (`Config.autoConfigure(null)` — using active Minikube kubeconfig locally or mounted `ServiceAccount` inside Kubernetes) and automates controlled pod deletion experiments. Detailed architecture and safety mechanics are documented in [docs/phase-2-chaos-engine.md](docs/phase-2-chaos-engine.md).
+
+**Key safety guardrails:**
+- Scoped strictly to `kubepulse` / `app=victim-service`.
+- Excludes non-`Running`, unready, or already-terminating pods (`deletionTimestamp != null`).
+- Requires at least `2` healthy replicas and an available `victim-service` Deployment before and immediately prior to deletion.
+- Allows at most `1` disruption per experiment and rejects overlapping concurrent experiments (`409 Conflict`).
+- Reports `RECOVERED` **only** once the replacement pod is `Ready` and all `3` Deployment replicas are restored.
+
+### Least-Privilege RBAC (`k8s/chaos-engine-rbac.yaml`)
+
+- **ServiceAccount:** `chaos-engine` (`kubepulse` namespace)
+- **Role / RoleBinding:** Grants `pods` (`get, list, watch, delete`), `deployments`/`replicasets` (`get, list, watch`), and `events` (`get, list, watch`) in `kubepulse` only—no `cluster-admin`, no wildcards, no `secrets`, and no access in `default` or system namespaces.
+
+Verify RBAC permissions:
+
+```powershell
+kubectl auth can-i delete pods --as=system:serviceaccount:kubepulse:chaos-engine -n kubepulse   # yes
+kubectl auth can-i delete pods --as=system:serviceaccount:kubepulse:chaos-engine -n default     # no
+kubectl auth can-i get secrets --as=system:serviceaccount:kubepulse:chaos-engine -n kubepulse   # no
+```
+
+### Phase 2 Local Development & Testing
+
+Run unit and Fabric8 mock server integration tests (no active Minikube required):
+
+```powershell
+cd chaos-engine
+.\mvnw.cmd clean test
+```
+
+Run `chaos-engine` locally connected to your running Minikube cluster:
+
+```powershell
+cd chaos-engine
+.\mvnw.cmd spring-boot:run
+```
+
+Then execute an end-to-end experiment against the local engine:
+
+```powershell
+cd ..
+.\scripts\run-chaos-experiment.ps1 -LocalPort 8081 -UseLocalEngine
+```
+
+### Phase 2 Kubernetes Deployment & Verification
+
+Build, test, containerize (`chaos-engine:1.0.0`), load into Minikube, apply RBAC, and deploy:
+
+```powershell
+.\scripts\deploy-chaos-engine.ps1
+.\scripts\verify-chaos-engine.ps1
+```
+
+Trigger a controlled chaos experiment against the in-cluster engine:
+
+```powershell
+.\scripts\run-chaos-experiment.ps1
+```
+
+### Chaos Engine REST API (`port 8081`)
+
+| Method & Path | Purpose |
+| :--- | :--- |
+| `GET /api/chaos/health` | Chaos Engine status, Kubernetes connectivity, and target Deployment readiness |
+| `GET /api/chaos/pods` | Discovers `victim-service` pods (`status`, `ready`, `terminating`, `eligible`, `restartCount`, `podIP`, `nodeName`) |
+| `POST /api/chaos/kill-pod` | Validates safety policies, deletes one eligible pod via Fabric8, returns `202 Accepted` (`status: TERMINATING`) |
+| `GET /api/chaos/experiments/{experimentId}` | Polls current state (`CREATED` -> `VALIDATING` -> `TERMINATING` -> `WAITING_FOR_REPLACEMENT` -> `RECOVERING` -> `RECOVERED` / `TIMED_OUT` / `FAILED` / `REJECTED` / `CANCELLED`) |
+| `GET /api/chaos/experiments` | Returns bounded in-memory experiment history |
+| `POST /api/chaos/experiments/{experimentId}/cancel` | Cancels an experiment prior to pod deletion (rejects with `409 Conflict` after deletion) |
+| `GET /actuator/health` (+ `/liveness`, `/readiness`) | Spring Boot Actuator Kubernetes probes |
+
+### Phase 2 Completion Checklist
+
+- [x] `chaos-engine` Spring Boot 3.5 microservice built for Java 21 with Fabric8 `7.9.0`
+- [x] Unit, MockMvc, and Fabric8 mock server tests passing (`17/17`)
+- [x] Least-privilege RBAC (`k8s/chaos-engine-rbac.yaml`) applied and verified on Minikube
+- [x] Live end-to-end Minikube chaos experiment verified via `chaos-engine` (`victim-service-6c44cf5789-xnsgv` -> `victim-service-6c44cf5789-vwhgg`, `RECOVERED` in `27748 ms`)
+- [x] Phase 1 `verify.ps1` regression check passed (`13/13`)
+- [x] In-cluster `chaos-engine:1.0.0` Docker build, pod deployment (`chaos-engine-59dccd447d-zvk9j`), `verify-chaos-engine.ps1` (`10/10` `PASS`), and in-cluster experiment (`1de7b8c9-3823-4d1a-abbc-5cb362cda32e`, `RECOVERED` in `27662 ms`) verified (see [docs/phase-2-chaos-engine.md](docs/phase-2-chaos-engine.md))

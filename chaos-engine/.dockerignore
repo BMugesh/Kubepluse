@@ -1,0 +1,14 @@
+target/
+.mvn/
+mvnw
+mvnw.cmd
+mvnwDebug
+mvnwDebug.cmd
+.git/
+.gitignore
+.idea/
+*.iml
+.vscode/
+*.md
+Dockerfile
+.dockerignore
