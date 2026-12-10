@@ -1,0 +1,96 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: telemetry-hub
+  namespace: kubepulse
+  labels:
+    app: telemetry-hub
+    app.kubernetes.io/name: telemetry-hub
+    app.kubernetes.io/part-of: kubepulse
+    app.kubernetes.io/version: "1.0.0"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: telemetry-hub
+  template:
+    metadata:
+      labels:
+        app: telemetry-hub
+        app.kubernetes.io/name: telemetry-hub
+        app.kubernetes.io/part-of: kubepulse
+        app.kubernetes.io/version: "1.0.0"
+    spec:
+      serviceAccountName: telemetry-hub
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: telemetry-hub
+          image: telemetry-hub:1.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8082
+              protocol: TCP
+          env:
+            - name: NODE_ENV
+              value: "production"
+            - name: PORT
+              value: "8082"
+            - name: HOST
+              value: "0.0.0.0"
+            - name: MONGODB_URI
+              value: "mongodb://mongodb.kubepulse.svc.cluster.local:27017/kubepulse"
+            - name: MONGODB_REQUIRE_FOR_READINESS
+              value: "false"
+            - name: KUBERNETES_NAMESPACE
+              value: "kubepulse"
+            - name: VICTIM_SERVICE_SELECTOR
+              value: "app=victim-service"
+            - name: CHAOS_ENGINE_SELECTOR
+              value: "app=chaos-engine"
+            - name: VICTIM_DEPLOYMENT_NAME
+              value: "victim-service"
+            - name: CHAOS_ENGINE_DEPLOYMENT_NAME
+              value: "chaos-engine"
+            - name: CHAOS_ENGINE_URL
+              value: "http://chaos-engine.kubepulse.svc.cluster.local:8081"
+            - name: CORS_ORIGINS
+              value: "http://localhost:5173,http://localhost:3000"
+            - name: LOG_LEVEL
+              value: "info"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          livenessProbe:
+            httpGet:
+              path: /api/telemetry/health/live
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /api/telemetry/health/ready
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3

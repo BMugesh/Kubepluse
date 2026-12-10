@@ -6,6 +6,12 @@ victim-service/target/
 *.ear
 *.class
 
+# Node.js / TypeScript build artifacts
+**/node_modules/
+telemetry-hub/dist/
+**/dist/
+**/coverage/
+
 # Maven wrapper local downloads
 .mvn/wrapper/maven-wrapper.jar
 

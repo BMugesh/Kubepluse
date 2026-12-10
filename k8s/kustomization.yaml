@@ -10,3 +10,7 @@ resources:
   - chaos-engine-rbac.yaml
   - chaos-engine-deployment.yaml
   - chaos-engine-service.yaml
+  - mongodb-statefulset.yaml
+  - telemetry-hub-rbac.yaml
+  - telemetry-hub-deployment.yaml
+  - telemetry-hub-service.yaml

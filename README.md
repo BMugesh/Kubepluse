@@ -463,3 +463,65 @@ Trigger a controlled chaos experiment against the in-cluster engine:
 - [x] Live end-to-end Minikube chaos experiment verified via `chaos-engine` (`victim-service-6c44cf5789-xnsgv` -> `victim-service-6c44cf5789-vwhgg`, `RECOVERED` in `27748 ms`)
 - [x] Phase 1 `verify.ps1` regression check passed (`13/13`)
 - [x] In-cluster `chaos-engine:1.0.0` Docker build, pod deployment (`chaos-engine-59dccd447d-zvk9j`), `verify-chaos-engine.ps1` (`10/10` `PASS`), and in-cluster experiment (`1de7b8c9-3823-4d1a-abbc-5cb362cda32e`, `RECOVERED` in `27662 ms`) verified (see [docs/phase-2-chaos-engine.md](docs/phase-2-chaos-engine.md))
+
+---
+
+## 19. Phase 3: Independent Telemetry Hub (`telemetry-hub`)
+
+### Overview & Architecture
+
+`telemetry-hub` (`port 8082`, Node.js 22+ / TypeScript / Express 5 / Socket.IO 4 / Mongoose 9 / `@kubernetes/client-node`) is an independent, **strictly read-only** observability and incident intelligence plane:
+
+- **Kubernetes as Source of Truth:** Watches `pods`, `deployments`, `replicasets`, and `events` directly in namespace `kubepulse` using Watch streams (with HTTP `410` relist handling, exponential backoff + jitter, and periodic snapshot reconciliation). Continues detecting disruptions even if `chaos-engine` is offline or Pods are deleted directly via `kubectl`.
+- **Optional Read-Only Chaos Correlation:** Queries `CHAOS_ENGINE_URL` (`GET /api/chaos/experiments`) to link `relatedExperimentId` when target Pod and window match, degrading gracefully without blocking monitoring if Chaos Engine is unreachable.
+- **MongoDB Persistence & Degraded Buffering:** Persists permanent `incidents` and TTL-managed `kubernetes_events` + change-only `pod_snapshots`. If MongoDB disconnects temporarily, buffered writes (bounded by `MONGODB_BUFFER_MAX_SIZE`, default `500`) queue in memory and flush automatically upon reconnection.
+- **Least-Privilege Read-Only RBAC (`k8s/telemetry-hub-rbac.yaml`):** `ServiceAccount/telemetry-hub` grants `get`, `list`, `watch` exclusively on `pods`, `events`, `deployments`, and `replicasets` inside `kubepulse` (denies `delete`, `create`, `patch`, `update`, `secrets`, `cluster-admin`, wildcards, and cross-namespace access).
+
+Detailed Phase 3 docs:
+- Service Guide: [telemetry-hub/README.md](telemetry-hub/README.md)
+- Architecture: [docs/PHASE_3_ARCHITECTURE.md](docs/PHASE_3_ARCHITECTURE.md)
+- REST & Socket.IO Contract: [docs/PHASE_3_API.md](docs/PHASE_3_API.md)
+- Incident Lifecycle & Recovery Math: [docs/PHASE_3_INCIDENT_LIFECYCLE.md](docs/PHASE_3_INCIDENT_LIFECYCLE.md)
+- Docker, MongoDB & K8s Deployment: [docs/PHASE_3_DEPLOYMENT.md](docs/PHASE_3_DEPLOYMENT.md)
+- Test & Live Verification Evidence: [docs/PHASE_3_TESTING.md](docs/PHASE_3_TESTING.md)
+
+### Phase 3 Local Development & Testing
+
+```powershell
+cd telemetry-hub
+npm install
+npm run typecheck
+npm run build
+npm test
+npm run dev
+```
+
+### Phase 3 Kubernetes Deployment & Verification
+
+Deploy MongoDB (`k8s/mongodb-statefulset.yaml`) and `telemetry-hub:1.0.0`, verify RBAC & REST/Socket endpoints, and execute end-to-end Chaos -> Telemetry verification:
+
+```powershell
+.\scripts\deploy-telemetry-hub.ps1
+.\scripts\verify-telemetry-hub.ps1
+.\scripts\run-telemetry-test.ps1
+.\scripts\cleanup-telemetry-hub.ps1
+```
+
+### Telemetry Hub REST API (`port 8082`) & Socket.IO
+
+| Method & Path | Purpose |
+| :--- | :--- |
+| `GET /api/telemetry/health` (+ `/live`, `/ready`) | Service status, active K8s watches, MongoDB connectivity/buffer status, optional Chaos Engine status |
+| `GET /api/telemetry/pods` & `/pods/:podUid` | Live normalized Pod states (distinguishes `Running` vs `Ready` and `Terminating`) |
+| `GET /api/telemetry/incidents` (+ `/active`, `/:incidentId`, `/:incidentId/events`) | Paginated/filtered incident records, timeline transitions, and correlated Kubernetes events |
+| `GET /api/telemetry/metrics` | MongoDB-backed MTTR (`average`/`min`/`max`), recovery success rate, and live replica counts |
+| `GET /api/telemetry/events` | Paginated persisted Kubernetes Events |
+| Socket.IO (`:8082`) | Read-only live stream: `cluster:snapshot`, `pod:*`, `incident:*`, `metrics:updated`, `telemetry:status`, `telemetry:error` |
+
+### Phase 3 Completion Checklist
+
+- [x] Independent `telemetry-hub` TypeScript microservice implemented with strict separation of concerns
+- [x] Unit & integration tests passing (`7/7` test files, `18/18` tests passing against real `mongod` v7.0.16)
+- [x] Least-privilege read-only RBAC (`k8s/telemetry-hub-rbac.yaml`) applied and verified on Minikube (`19/19` `kubectl auth can-i` assertions)
+- [x] Live Minikube + local MongoDB + Socket.IO E2E verified (`inc-d18b3897-a603-4769-9512-ac2d63ad1ac7` correlated to Chaos experiment `0c91dff0-8862-4372-8913-306c931e878a`, `RECOVERED` in `27688 ms`, persisted across restart; Phase 1 `13/13` & Phase 2 `10/10` regression passed)
+- [ ] Host Docker build (`telemetry-hub:1.0.0`), `mongo:7` pull, and in-cluster Pod rollout (`.\scripts\deploy-telemetry-hub.ps1` — blocked by sandbox TLS proxy; run on host terminal)
