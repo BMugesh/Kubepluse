@@ -1,569 +1,237 @@
-# KubePulse — Kubernetes Self-Healing & Java Chaos Engine
+# Healix — Autonomous Kubernetes Observability, Chaos Engineering & Self-Healing Platform
 
-## 1. Project Introduction
-
-**KubePulse** is a self-healing chaos engineering and live incident response platform designed to deliberately introduce controlled failures into distributed systems, observe system behaviour, measure recovery time, and verify infrastructure resilience.
-
-- **Phase 1 (Complete):** Foundational target microservice (`victim-service`), Docker packaging, 3-replica Kubernetes deployment in `kubepulse`, health probes, ClusterIP routing, and manual self-healing verification.
-- **Phase 2 (Complete & Verified In-Cluster):** Standalone Java **`chaos-engine`** microservice using the Fabric8 Kubernetes Client to discover target pods, enforce safety policies, trigger controlled pod deletion via REST API, track replacement readiness, and measure recovery time (`System.nanoTime()`).
-
-> **Future Phases (Not Implemented Yet):** Node.js telemetry hub, MongoDB incident persistence, Socket.io streaming, React dashboard, CPU/network chaos, and Jenkins CI/CD resilience gates.
+> **Healix** (built on the `kubepulse` Kubernetes control-plane namespace) is a full-stack, closed-loop Kubernetes resilience platform that deliberately injects controlled faults, observes live cluster telemetry, classifies failures across 11 categories, executes policy-gated remediations, independently verifies recovery against live Kubernetes APIs, and audits every outcome in MongoDB.
 
 ---
 
-## 2. Problem Statement
+## Dashboard Screenshots
 
-Modern microservices run inside orchestrated containers across distributed clusters. When an application container crashes or a pod is terminated unexpectedly, engineering teams need confidence—before production incidents occur—that:
+### 1. Cluster Overview & 3D Topology
+Live cluster health, KPI strip, 3D WebGL cluster topology, `metrics.k8s.io` CPU/Memory telemetry, and real-time self-healing status.
 
-1. Health probes accurately distinguish healthy instances from failing or unready ones.
-2. Kubernetes automatically replaces failed pods without manual operator intervention.
-3. Service routing continues delivering traffic to healthy replicas while replacement pods initialize.
+![Healix Overview Dashboard](docs/screenshots/healix-overview.png)
 
-Phase 1 builds and verifies this self-healing baseline locally.
+### 2. Autonomous Self-Healing Center (6-Stage Pipeline)
+Policy Engine controls (`Auto-Heal`, `Auto-Rollback`, bounded retries & cooldowns) paired with the interactive `DETECT → UNDERSTAND → DECIDE → FIX → VERIFY → LEARN` pipeline and live Kubernetes evidence.
 
----
+![Healix Autonomous Self-Healing Center](docs/screenshots/healix-self-healing-center.png)
 
-## 3. Phase 1 Objectives
+### 3. Chaos Experiments & CNI Capability Matrix
+Controlled fault injection (`POD_TERMINATION`, `REPLICA_DISRUPTION`, `CONTAINER_FAILURE`, `POD_RESTART`, `CPU_STRESS`, `MEMORY_STRESS`, `AVAILABILITY_DISRUPTION`), telemetry correlation, and honest `NETWORK_DISRUPTION` (`501`) CNI boundary reporting.
 
-Phase 1 delivers and validates:
+![Healix Chaos Experiments](docs/screenshots/healix-chaos-experiments.png)
 
-1. A lightweight Spring Boot 3 microservice (`victim-service`) compiled for Java 21 LTS.
-2. A production-oriented, multi-stage Docker image running as a non-root user.
-3. Three `victim-service` replicas deployed in a dedicated Kubernetes namespace (`kubepulse`).
-4. `ClusterIP` Service-based access routing traffic across healthy pods.
-5. Spring Boot Actuator liveness (`/actuator/health/liveness`) and readiness (`/actuator/health/readiness`) probes wired into Kubernetes.
-6. Demonstrated Kubernetes self-healing when an active pod is intentionally deleted.
-7. Maintained application availability during recovery through surviving replicas.
+### 4. Recovery Audit History
+Chronological remediation ledger separating **Verified Succeeded**, **Failed / Timed Out**, and **Escalated Safely** outcomes with before-and-after Kubernetes state snapshots.
+
+![Healix Recovery Audit History](docs/screenshots/healix-recovery-history.png)
 
 ---
 
-## 4. Technology Stack
+## Full System Architecture
 
-| Layer | Technology (Phase 1 & Phase 2) |
+Healix connects four independently deployable microservices, a MongoDB StatefulSet, and a 10-page React control-plane dashboard over Kubernetes (`minikube`, namespaces `kubepulse` and `kubepulse-test`).
+
+```mermaid
+flowchart TB
+    UI["Healix Dashboard<br/>React 19 + TypeScript + Three.js<br/>(:5173 dev / :8080 Nginx)"]
+
+    subgraph Services["Control-Plane Microservices (ns: kubepulse)"]
+        TH["telemetry-hub (:8082)<br/>Node.js 22 / TypeScript / Express 5<br/>K8s Watch + metrics.k8s.io + 11-Category Classifier<br/>Socket.IO Gateway (Read-Only RBAC)"]
+        CE["chaos-engine (:8081)<br/>Java 21 / Spring Boot 3 / Fabric8 7.9<br/>Multi-Mode Chaos & Safety Policies"]
+        RE["remediation-engine (:8083)<br/>Node.js 22 / TypeScript / Express 5<br/>PolicyEngine + K8sRemediator + RecoveryVerifier"]
+    end
+
+    DB[("MongoDB StatefulSet (:27017)<br/>incidents · failures · remediations · events")]
+    VS["victim-service (:8080)<br/>Java 21 / Spring Boot 3 (3 Replicas)<br/>Actuator Liveness & Readiness Probes"]
+    K8S[("Kubernetes API Server<br/>Pods · Deployments · ReplicaSets<br/>Events · Nodes · metrics.k8s.io")]
+
+    UI -->|HTTP / Socket.IO| TH
+    UI -->|HTTP| CE
+    UI -->|HTTP| RE
+
+    TH -->|Watch / List Read-Only| K8S
+    TH -->|HTTP Probe| VS
+    TH -->|Read Experiments| CE
+    TH -->|Persist + Bounded Buffer| DB
+
+    RE -->|Socket.IO + Poll Failures| TH
+    RE -->|Scoped Mutations & Verify| K8S
+    RE -->|Audit Executions| DB
+
+    CE -->|Scoped Pod/Deployment Chaos| K8S
+    K8S -->|Schedules & Probes| VS
+```
+
+### Component Responsibilities & Ports
+
+| Component | Runtime & Port | Responsibility | Security Posture |
+| :--- | :--- | :--- | :--- |
+| **`victim-service`** | Java 21 / Spring Boot 3 (`8080`) | Target 3-replica workload with `/api/info`, `/api/hello`, `/api/status`, and Actuator `/actuator/health/{liveness,readiness}` probes | Non-root container (`UID 10001`), ClusterIP routing |
+| **`chaos-engine`** | Java 21 / Spring Boot 3 / Fabric8 `7.9.0` (`8081`) | Controlled chaos injection (`/api/chaos/kill-pod` + multi-mode `/api/chaos/scenarios`) with pre-flight replica checks and `System.nanoTime()` recovery tracking | Namespace-scoped RBAC (`kubepulse`, `kubepulse-test`), blocks system namespaces & protected deployments (`403`), requires `confirmDestructive=true`, rejects `NETWORK_DISRUPTION` on `kindnet` (`501`) |
+| **`telemetry-hub`** | Node.js 22 / TypeScript / Express 5 (`8082`) | Independent K8s Watch/Reconcile stream (`pods`, `deployments`, `replicasets`, `events`, `nodes`, `namespaces`), `metrics.k8s.io` telemetry, HTTP health probing, 11-category failure classifier, MTTR analytics, and Socket.IO gateway | Strictly **read-only RBAC** (zero Secrets or Pod delete/patch permissions); bounded in-memory buffer (`500` records) if MongoDB disconnects |
+| **`remediation-engine`** | Node.js 22 / TypeScript / Express 5 (`8083`) | Subscribes to Telemetry Hub (`failure:detected`, `failure:updated`, `failure:resolved` + fallback polling), enforces PolicyEngine guardrails, executes K8s fixes with `409 Conflict` retries, and independently verifies recovery | Namespace-scoped RBAC (`kubepulse`, `kubepulse-test`), refuses bare unmanaged pods and protected control-plane deployments, optional `X-KubePulse-Token` auth |
+| **`mongodb`** | MongoDB 7 StatefulSet (`27017`) | Persists `incidents`, `failures`, `remediations`, TTL-managed `kubernetes_events`, and change-only `pod_snapshots` | PersistentVolumeClaim-backed `StatefulSet` (`mongodb-0`) |
+| **`dashboard`** | React 19 / TypeScript / Vite (`5173` dev, `8080` Nginx) | 10-page operational UI: Overview (3D topology), Self-Healing Center, Cluster Monitoring, Workloads, Incidents, Chaos Experiments, Recovery History, Telemetry & Analytics, Settings, Documentation | Unprivileged Nginx container (`101:101`), `automountServiceAccountToken: false` |
+
+---
+
+## 6-Stage Autonomous Self-Healing Lifecycle
+
+Every detected disruption flows through a verifiable, non-synthetic six-stage loop:
+
+| Stage | Owner | Behavior |
+| :--- | :--- | :--- |
+| **01 · DETECT** | `telemetry-hub` | Watches Pods, Deployments, ReplicaSets, Events, Nodes, `metrics.k8s.io`, and HTTP probes; classifies 11 failure categories with 60s startup grace protection and deduplication. |
+| **02 · UNDERSTAND** | `telemetry-hub` | Captures container waiting reasons, OOM exit codes (`137`), replica baselines, Kubernetes Warning events, and active Chaos experiment correlation. |
+| **03 · DECIDE** | `remediation-engine` | Evaluates `Auto-Heal` state, namespace allowlists, protected control-plane exclusions, anti-loop cooldowns (`30s`), and bounded retry budgets (`maxRetries: 2`), choosing a strategy or `ESCALATE_UNRECOVERABLE`. |
+| **04 · FIX** | `remediation-engine` | Captures `beforeState` snapshot and executes a scoped Kubernetes operation (`RECREATE_UNHEALTHY_POD`, `RESTORE_DEPLOYMENT_REPLICAS`, `ROLLOUT_RESTART_DEPLOYMENT`, or `ROLLBACK_DEPLOYMENT`) with `409 Conflict` retries. |
+| **05 · VERIFY** | `remediation-engine` | Independently polls live Kubernetes Pods and Deployments until replacement readiness and desired replica counts hold simultaneously (or marks `FAILED` on timeout — never fakes success). |
+| **06 · LEARN** | MongoDB Audit | Persists full `beforeState` / `afterState` snapshots, recovery duration, verification summary, and retry history to prevent recurrence loops. |
+
+### 11-Category Failure Classifier & Policy Matrix
+
+| Failure Category | Default Remediation Strategy |
 | :--- | :--- |
-| Language & Runtime | Java 21 LTS (Eclipse Temurin in Docker; compiled with `--release 21`) |
-| Microservice Framework | Spring Boot 3.5.16 (`spring-boot-starter-web`, `spring-boot-starter-actuator`, `spring-boot-starter-validation`) |
-| Kubernetes Integration | Fabric8 Kubernetes Client `7.9.0` & `kubernetes-server-mock` |
-| Build Tool | Apache Maven (`3.9.16` via included Maven Wrapper `mvnw.cmd` / `mvnw`) |
-| Containerization | Docker Desktop (`victim-service:1.0.0`, `chaos-engine:1.0.0`, multi-stage `eclipse-temurin:21-jre-alpine`) |
-| Orchestration | Kubernetes via Minikube (Docker driver), `kubectl`, Kustomize, least-privilege RBAC |
-| Automation | Windows PowerShell (`setup.ps1`, `deploy.ps1`, `verify.ps1`, `deploy-chaos-engine.ps1`, `verify-chaos-engine.ps1`, `run-chaos-experiment.ps1`, `cleanup.ps1`) |
-
-> **Future Phases:** Node.js + Socket.io telemetry, MongoDB incident persistence, React dashboard, and Jenkins resilience gates.
-
----
-
-## 5. Architecture Overview
-
-```
-Local Client / kubectl port-forward
-        │
-        ▼
-ClusterIP Service: victim-service (port 80 -> targetPort 8080)
-        │
-        ├──► Pod 1 (victim-service-xxxxx)  [Readiness + Liveness Probes]
-        ├──► Pod 2 (victim-service-yyyyy)  [Readiness + Liveness Probes]
-        └──► Pod 3 (victim-service-zzzzz)  [Readiness + Liveness Probes]
-                ▲
-                │ reconciles desired count = 3
-        ReplicaSet  ◄── managed by ──  Deployment (victim-service, ns: kubepulse)
-```
-
-For a deeper explanation of how Docker, Deployments, ReplicaSets, Pods, Probes, and Services interact—and how future phases plug into this layout—see [docs/architecture.md](docs/architecture.md).
+| `DEPLOYMENT_REPLICA_MISMATCH` | `RESTORE_DEPLOYMENT_REPLICAS` (or `ROLLBACK_DEPLOYMENT`) |
+| `CRASH_LOOP_BACKOFF` | `RECREATE_UNHEALTHY_POD` |
+| `OOM_KILLED` | `RECREATE_UNHEALTHY_POD` |
+| `RESTART_SPIKE` | `RECREATE_UNHEALTHY_POD` |
+| `POD_READINESS_FAILURE` | `RECREATE_UNHEALTHY_POD` / `ROLLBACK_DEPLOYMENT` |
+| `APP_HEALTH_CHECK_FAILURE` | `ROLLOUT_RESTART_DEPLOYMENT` |
+| `POD_DELETED` | `MONITOR_ONLY` (ReplicaSet reconciles natively) |
+| `IMAGE_PULL_BACKOFF` | `ESCALATE_UNRECOVERABLE` (Registry / image tag issue) |
+| `NODE_NOT_READY` | `ESCALATE_UNRECOVERABLE` (Operator intervention required) |
+| `HIGH_CPU_UTILIZATION` | `ESCALATE_UNRECOVERABLE` (Capacity alert) |
+| `HIGH_MEMORY_UTILIZATION` | `ESCALATE_UNRECOVERABLE` (Capacity alert) |
 
 ---
 
-## 6. Repository Structure
+## Security & Least-Privilege RBAC
+
+- **Read-Only Observability (`k8s/telemetry-hub-rbac.yaml`):** Grants `get`, `list`, `watch` on `pods`, `deployments`, `replicasets`, `events` in `kubepulse` / `kubepulse-test` and cluster-wide read-only access to `nodes`, `namespaces`, and `metrics.k8s.io`. Zero `secrets` or write access.
+- **Protected Control Plane:** `chaos-engine`, `telemetry-hub`, `remediation-engine`, `mongodb`, and `kubepulse-dashboard` are protected from autonomous mutation and chaos injection (`403 Forbidden` in Chaos Engine; `ESCALATED` in Remediation Engine).
+- **System Namespace Blocking:** `kube-system`, `kube-public`, `kube-node-lease`, and `default` are strictly blocked.
+- **Honest CNI Boundary:** On Minikube's default `kindnet` CNI (which does not enforce `NetworkPolicy`), `NETWORK_DISRUPTION` explicitly returns `501 Not Implemented` and is disabled in the UI rather than faking packet loss.
+- **Operator Token Guard:** Policy updates, manual remediation triggers, and chaos execution support session-scoped `X-KubePulse-Token` authentication when `OPERATOR_AUTH_TOKEN` / `CHAOS_PHASE4_OPERATOR_TOKEN` is configured.
+
+---
+
+## Repository Structure
 
 ```text
 Kubepluse/
-├── victim-service/                 # Phase 1 target microservice (:8080)
-│   ├── src/...
-│   ├── .dockerignore
-│   ├── Dockerfile
-│   ├── mvnw / mvnw.cmd
-│   └── pom.xml
-├── chaos-engine/                   # Phase 2 Java Chaos Engine (:8081)
-│   ├── src/main/java/com/kubepulse/chaos/
-│   │   ├── ChaosEngineApplication.java
-│   │   ├── config/ (KubernetesConfig, TargetProperties, ChaosProperties)
-│   │   ├── controller/ChaosController.java
-│   │   ├── dto/ (ChaosRequest, ChaosResponse, ChaosHealthResponse, PodInfo, PodDiscoveryResponse, ExperimentResult, ErrorResponse)
-│   │   ├── exception/ (ChaosException, GlobalExceptionHandler)
-│   │   ├── model/ (ChaosExperiment, ExperimentStatus)
-│   │   └── service/ (ChaosService, PodDiscoveryService, SafetyPolicyService, PodTerminationService, RecoveryMonitorService)
-│   ├── src/main/resources/application.yml
-│   ├── src/test/...
-│   ├── .dockerignore
-│   ├── Dockerfile
-│   ├── mvnw / mvnw.cmd
-│   └── pom.xml
-├── k8s/
-│   ├── chaos-engine-deployment.yaml
-│   ├── chaos-engine-rbac.yaml
-│   ├── chaos-engine-service.yaml
-│   ├── kustomization.yaml
-│   ├── namespace.yaml
-│   ├── victim-deployment.yaml
-│   └── victim-service.yaml
-├── scripts/
-│   ├── cleanup.ps1
-│   ├── deploy-chaos-engine.ps1
-│   ├── deploy.ps1
-│   ├── run-chaos-experiment.ps1
-│   ├── setup.ps1
-│   ├── verify-chaos-engine.ps1
-│   └── verify.ps1
-├── docs/
-│   ├── architecture.md
-│   ├── phase-1-testing.md
-│   └── phase-2-chaos-engine.md
-├── .gitignore
-└── README.md
+├── victim-service/         # Target Spring Boot 3 / Java 21 microservice (:8080)
+├── chaos-engine/           # Java 21 / Fabric8 Chaos Engine (:8081)
+├── telemetry-hub/          # TypeScript / Express 5 / Socket.IO Telemetry Hub (:8082)
+├── remediation-engine/     # TypeScript / Express 5 Autonomous Remediation Engine (:8083)
+├── dashboard/              # React 19 / TypeScript / Vite / Three.js Control Plane (:5173 / :8080)
+├── k8s/                    # Kustomize manifests, RBAC Roles/Bindings, Deployments, Services, MongoDB StatefulSet
+├── scripts/                # PowerShell automation for cluster setup, deploy, verification, E2E & cleanup
+└── docs/                   # Phase 1–4 architecture, API, testing docs & screenshots/
 ```
 
 ---
 
-## 7. Prerequisites
+## Technology Stack
 
-Target workstation baseline: **Windows 11**, **16 GB RAM**, **Docker Desktop**, **Minikube**, **kubectl**, **Java 21 LTS** (or newer JDK capable of `--release 21`), and **Maven** (optional—`victim-service\mvnw.cmd` is included).
-
-Verify tools in PowerShell:
-
-```powershell
-java -version
-docker --version
-kubectl version --client
-minikube version
-```
-
-If `minikube` is not yet installed on Windows:
-
-```powershell
-winget install Kubernetes.minikube
-```
+- **Backend Microservices:** Java 21 LTS, Spring Boot 3.5, Fabric8 Kubernetes Client `7.9.0`, Node.js 22+, TypeScript, Express 5, `@kubernetes/client-node`, Zod, Pino
+- **Data & Real-Time Streaming:** MongoDB 7 (`StatefulSet`), Mongoose 9, Socket.IO 4
+- **Frontend Dashboard:** React 19, TypeScript, Vite 6, Three.js (3D Cluster Topology), Lucide Icons
+- **Containers & Orchestration:** Docker (multi-stage non-root images), Kubernetes (Minikube), Kustomize, least-privilege RBAC, `metrics.k8s.io`
+- **Testing:** JUnit 5, Spring MockMvc, Fabric8 `kubernetes-server-mock`, Vitest, Supertest, `mongodb-memory-server`, React Testing Library
 
 ---
 
-## 8. Installation Instructions
+## REST & Socket.IO API Summary
 
-1. Clone or open the repository root:
+| Service | Base Path | Key Endpoints |
+| :--- | :--- | :--- |
+| **Victim Service** (`:8080`) | `/` | `GET /api/info`, `GET /api/hello`, `GET /api/status`, `GET /actuator/health/{liveness,readiness}` |
+| **Chaos Engine** (`:8081`) | `/api/chaos` | `GET /health`, `GET /pods`, `POST /kill-pod`, `GET /experiments`, `GET /scenarios/capabilities`, `GET/POST /scenarios`, `POST /scenarios/{id}/{cancel,cleanup}` |
+| **Telemetry Hub** (`:8082`) | `/api/telemetry` | `GET /health`, `GET /pods`, `GET /deployments`, `GET /nodes`, `GET /namespaces`, `GET /resources`, `GET /metrics`, `GET /failures`, `GET /incidents`, `GET /events`, `GET /remediations`, Socket.IO `/socket.io` |
+| **Remediation Engine** (`:8083`) | `/api/remediation` | `GET /health`, `GET/PUT /policies`, `GET /executions`, `GET /executions/:remediationId`, `POST /trigger` |
 
-```powershell
-cd c:\Mugi\Projects\Kubepluse
-```
+---
 
-2. Run the prerequisite and cluster bootstrap script (ensure Docker Desktop is running, or pass `-StartDocker`):
+## Quick Start & Deployment
 
+### Prerequisites
+- **Java 21 LTS**, **Node.js 22+**, **Docker Desktop**, **Minikube**, **kubectl**
+
+### 1. Bootstrap Minikube Cluster
 ```powershell
 .\scripts\setup.ps1
 ```
 
----
+### 2. Deploy Full Stack to Kubernetes
+Deploy all namespaces, MongoDB, RBAC policies, backend services, and the dashboard via Kustomize:
+```powershell
+.\scripts\deploy-phase4.ps1
+```
+*(Individual phase deployment scripts are also available in [scripts/](scripts/).)*
 
-## 9. Local Application Execution
-
-Run unit & integration tests and start `victim-service` directly on your workstation:
+### 3. Run Locally Against Minikube (Development Mode)
+Start each service in its own terminal (with `MONGODB_URI` pointing to local or port-forwarded MongoDB):
 
 ```powershell
-cd victim-service
-.\mvnw.cmd clean test
-.\mvnw.cmd spring-boot:run
+# Terminal 1 — Chaos Engine (:8081)
+cd chaos-engine; .\mvnw.cmd spring-boot:run
+
+# Terminal 2 — Telemetry Hub (:8082)
+cd telemetry-hub; npm install; npm run dev
+
+# Terminal 3 — Remediation Engine (:8083)
+cd remediation-engine; npm install; npm run dev
+
+# Terminal 4 — Healix Dashboard (:5173)
+cd dashboard; npm install; npm run dev
 ```
 
-Or build the executable JAR and run it:
-
-```powershell
-cd victim-service
-.\mvnw.cmd clean package
-java -jar target\victim-service-1.0.0.jar
-```
-
-Test locally:
-
-```powershell
-Invoke-RestMethod http://localhost:8080/api/info
-Invoke-RestMethod http://localhost:8080/api/hello
-Invoke-RestMethod http://localhost:8080/api/status
-Invoke-RestMethod http://localhost:8080/actuator/health
-Invoke-RestMethod http://localhost:8080/actuator/health/liveness
-Invoke-RestMethod http://localhost:8080/actuator/health/readiness
-```
+Open **http://localhost:5173** in your browser.
 
 ---
 
-## 10. Docker Build and Execution
+## Automated Testing & Verification
 
-All commands below assume the repository root (`c:\Mugi\Projects\Kubepluse`) unless noted.
-
-1. **Build the Docker image:**
-
-```powershell
-docker build -t victim-service:1.0.0 .\victim-service
-```
-
-2. **Run the container:**
-
-```powershell
-docker run -d --name victim-service-local -p 8080:8080 victim-service:1.0.0
-```
-
-3. **Inspect running containers:**
-
-```powershell
-docker ps --filter "name=victim-service-local"
-docker logs victim-service-local
-```
-
-4. **Test API endpoints:**
-
-```powershell
-Invoke-RestMethod http://localhost:8080/api/info
-Invoke-RestMethod http://localhost:8080/api/hello
-Invoke-RestMethod http://localhost:8080/api/status
-Invoke-RestMethod http://localhost:8080/actuator/health
-```
-
-5. **Stop and remove the container:**
-
-```powershell
-docker stop victim-service-local
-docker rm victim-service-local
-```
-
----
-
-## 11. Minikube Cluster Setup
-
-Start Minikube using the Docker driver with resource limits tuned for a 16 GB RAM Windows machine:
-
-```powershell
-minikube start --driver=docker --cpus=2 --memory=3072
-kubectl get nodes -o wide
-```
-
-Or run `.\scripts\setup.ps1`, which performs all prerequisite checks, starts Minikube if needed, and waits until the node reaches `Ready`.
-
----
-
-## 12. Kubernetes Deployment
-
-Automated deployment (build, test, Docker build, Minikube image load, Kustomize apply, rollout wait):
-
-```powershell
-.\scripts\deploy.ps1
-```
-
-Manual deployment steps:
-
-```powershell
-docker build -t victim-service:1.0.0 .\victim-service
-minikube image load victim-service:1.0.0
-kubectl apply -k .\k8s
-kubectl rollout status deployment/victim-service -n kubepulse --timeout=180s
-```
-
-Verify deployment health and endpoints:
-
-```powershell
-.\scripts\verify.ps1
-```
-
----
-
-## 13. API Documentation
-
-| Method & Path | Purpose | Expected HTTP Status |
+### Run Service Test Suites
+| Module | Command | Coverage |
 | :--- | :--- | :--- |
-| `GET /api/info` | Returns service name, status, pod/container hostname, UTC timestamp, and version | `200 OK` |
-| `GET /api/hello` | Returns a greeting along with service name, hostname, and timestamp | `200 OK` |
-| `GET /api/status` | Returns health status, Actuator liveness/readiness states, hostname, and uptime | `200 OK` (`503` if unhealthy) |
-| `GET /actuator/health` | Aggregated Spring Boot Actuator health (`groups`: `liveness`, `readiness`) | `200 OK` |
-| `GET /actuator/health/liveness` | Kubernetes liveness probe endpoint | `200 OK` |
-| `GET /actuator/health/readiness` | Kubernetes readiness probe endpoint | `200 OK` |
-
-Example `GET /api/info` response inside Kubernetes:
-
-```json
-{
-  "applicationName": "victim-service",
-  "status": "UP",
-  "hostname": "victim-service-6c7b8f9d4-x9k2m",
-  "timestamp": "2026-12-09T04:15:00.123456Z",
-  "version": "1.0.0"
-}
-```
-
----
-
-## 14. Self-Healing Demonstration
-
-Verify the initial 3 healthy replicas:
-
-```powershell
-kubectl get deployments -n kubepulse
-kubectl get replicasets -n kubepulse
-kubectl get pods -n kubepulse
-```
-
-Start watching pod state changes in one terminal:
-
-```powershell
-kubectl get pods -n kubepulse -w
-```
-
-In a second terminal, keep sending requests via `port-forward` (or run a loop) while deleting one pod:
-
-```powershell
-kubectl delete pod POD_NAME -n kubepulse
-```
-
-Observed sequence:
-
-1. Initially, 3 replicas of `victim-service` are `Running` and `1/1 Ready`.
-2. One pod is deleted (`Terminating` -> removed).
-3. The ReplicaSet controller detects `current (2) != desired (3)` and creates a brand-new pod with a new name and UID.
-4. Kubernetes schedules the new pod, waits for `readinessProbe` (`GET /actuator/health/readiness`) to succeed, and adds it back to the `victim-service` Service endpoints.
-5. `kubectl get deployments -n kubepulse` returns to `3/3` ready replicas while the two surviving pods continued serving requests during recovery.
-
-### Key Kubernetes Concepts
-
-- **Pod restart:** A container inside an *existing* Pod exits or fails its liveness probe, and Kubelet restarts that container in place while keeping the same Pod name, IP, and UID (its `RESTARTS` counter increments).
-- **Pod replacement:** When a Pod object is deleted (or evicted), Kubernetes does **not** repair or revive the deleted Pod. Pods are ephemeral; the controller schedules an entirely new Pod instance with a new name and IP.
-- **ReplicaSet reconciliation:** A control loop continuously compares the actual number of non-terminating matching Pods with `spec.replicas`. Whenever the count drops below `3`, it creates new Pods to close the gap.
-- **Deployment desired state:** A declarative specification (`replicas: 3`, pod template, probe rules, resource bounds) managed by the Deployment controller via an owned ReplicaSet.
-
----
-
-## 15. Troubleshooting
-
-- **Docker daemon unreachable:** Ensure Docker Desktop is running (`docker info` should return server details without error).
-- **`ErrImageNeverPull` / `ImagePullBackOff` in Minikube:** Run `minikube image load victim-service:1.0.0` again and confirm `imagePullPolicy: IfNotPresent` is intact.
-- **Pod stays `0/1 Ready` or restarts:** Inspect probe events and container logs:
-
-```powershell
-kubectl describe pod POD_NAME -n kubepulse
-kubectl logs POD_NAME -n kubepulse
-```
-
-- **OutOfMemory / slow startup on 16 GB Windows host:** Confirm Minikube has enough memory (`--memory=3072`) and other heavy Docker containers are stopped.
-
----
-
-## 16. Cleanup Instructions
-
-Remove only the `kubepulse` namespace and Phase 1 Kubernetes resources (keeps Minikube intact):
-
-```powershell
-.\scripts\cleanup.ps1
-```
-
-To also delete the Minikube cluster completely:
-
-```powershell
-.\scripts\cleanup.ps1 -DeleteCluster
-```
-
----
-
-## 17. Phase 1 Completion Checklist
-
-- [x] Spring Boot 3 (`victim-service`) implemented with Java 21 target and clean separation of concerns
-- [x] `/api/info`, `/api/hello`, `/api/status`, and Actuator liveness/readiness groups implemented
-- [x] Unit and `@SpringBootTest` integration tests added
-- [x] Multi-stage non-root `Dockerfile` and `.dockerignore` created
-- [x] Kubernetes `Namespace`, `Deployment` (3 replicas), `ClusterIP` `Service`, and `Kustomization` manifests created
-- [x] PowerShell scripts (`setup.ps1`, `deploy.ps1`, `verify.ps1`, `cleanup.ps1`) created
-- [x] Architecture and Phase 1 testing documentation created
-- [x] Live Docker container execution & Minikube self-healing validation verified (see [docs/phase-1-testing.md](docs/phase-1-testing.md))
-
----
-
-## 18. Phase 2: Java Chaos Engine (`chaos-engine`)
-
-### Overview & Safety Architecture
-
-`chaos-engine` (`port 8081`) connects to Kubernetes via Fabric8 (`Config.autoConfigure(null)` — using active Minikube kubeconfig locally or mounted `ServiceAccount` inside Kubernetes) and automates controlled pod deletion experiments. Detailed architecture and safety mechanics are documented in [docs/phase-2-chaos-engine.md](docs/phase-2-chaos-engine.md).
-
-**Key safety guardrails:**
-- Scoped strictly to `kubepulse` / `app=victim-service`.
-- Excludes non-`Running`, unready, or already-terminating pods (`deletionTimestamp != null`).
-- Requires at least `2` healthy replicas and an available `victim-service` Deployment before and immediately prior to deletion.
-- Allows at most `1` disruption per experiment and rejects overlapping concurrent experiments (`409 Conflict`).
-- Reports `RECOVERED` **only** once the replacement pod is `Ready` and all `3` Deployment replicas are restored.
-
-### Least-Privilege RBAC (`k8s/chaos-engine-rbac.yaml`)
-
-- **ServiceAccount:** `chaos-engine` (`kubepulse` namespace)
-- **Role / RoleBinding:** Grants `pods` (`get, list, watch, delete`), `deployments`/`replicasets` (`get, list, watch`), and `events` (`get, list, watch`) in `kubepulse` only—no `cluster-admin`, no wildcards, no `secrets`, and no access in `default` or system namespaces.
-
-Verify RBAC permissions:
-
-```powershell
-kubectl auth can-i delete pods --as=system:serviceaccount:kubepulse:chaos-engine -n kubepulse   # yes
-kubectl auth can-i delete pods --as=system:serviceaccount:kubepulse:chaos-engine -n default     # no
-kubectl auth can-i get secrets --as=system:serviceaccount:kubepulse:chaos-engine -n kubepulse   # no
-```
-
-### Phase 2 Local Development & Testing
-
-Run unit and Fabric8 mock server integration tests (no active Minikube required):
-
-```powershell
-cd chaos-engine
-.\mvnw.cmd clean test
-```
-
-Run `chaos-engine` locally connected to your running Minikube cluster:
-
-```powershell
-cd chaos-engine
-.\mvnw.cmd spring-boot:run
-```
-
-Then execute an end-to-end experiment against the local engine:
-
-```powershell
-cd ..
-.\scripts\run-chaos-experiment.ps1 -LocalPort 8081 -UseLocalEngine
-```
-
-### Phase 2 Kubernetes Deployment & Verification
-
-Build, test, containerize (`chaos-engine:1.0.0`), load into Minikube, apply RBAC, and deploy:
-
-```powershell
-.\scripts\deploy-chaos-engine.ps1
-.\scripts\verify-chaos-engine.ps1
-```
-
-Trigger a controlled chaos experiment against the in-cluster engine:
-
-```powershell
-.\scripts\run-chaos-experiment.ps1
-```
-
-### Chaos Engine REST API (`port 8081`)
-
-| Method & Path | Purpose |
-| :--- | :--- |
-| `GET /api/chaos/health` | Chaos Engine status, Kubernetes connectivity, and target Deployment readiness |
-| `GET /api/chaos/pods` | Discovers `victim-service` pods (`status`, `ready`, `terminating`, `eligible`, `restartCount`, `podIP`, `nodeName`) |
-| `POST /api/chaos/kill-pod` | Validates safety policies, deletes one eligible pod via Fabric8, returns `202 Accepted` (`status: TERMINATING`) |
-| `GET /api/chaos/experiments/{experimentId}` | Polls current state (`CREATED` -> `VALIDATING` -> `TERMINATING` -> `WAITING_FOR_REPLACEMENT` -> `RECOVERING` -> `RECOVERED` / `TIMED_OUT` / `FAILED` / `REJECTED` / `CANCELLED`) |
-| `GET /api/chaos/experiments` | Returns bounded in-memory experiment history |
-| `POST /api/chaos/experiments/{experimentId}/cancel` | Cancels an experiment prior to pod deletion (rejects with `409 Conflict` after deletion) |
-| `GET /actuator/health` (+ `/liveness`, `/readiness`) | Spring Boot Actuator Kubernetes probes |
-
-### Phase 2 Completion Checklist
-
-- [x] `chaos-engine` Spring Boot 3.5 microservice built for Java 21 with Fabric8 `7.9.0`
-- [x] Unit, MockMvc, and Fabric8 mock server tests passing (`17/17`)
-- [x] Least-privilege RBAC (`k8s/chaos-engine-rbac.yaml`) applied and verified on Minikube
-- [x] Live end-to-end Minikube chaos experiment verified via `chaos-engine` (`victim-service-6c44cf5789-xnsgv` -> `victim-service-6c44cf5789-vwhgg`, `RECOVERED` in `27748 ms`)
-- [x] Phase 1 `verify.ps1` regression check passed (`13/13`)
-- [x] In-cluster `chaos-engine:1.0.0` Docker build, pod deployment (`chaos-engine-59dccd447d-zvk9j`), `verify-chaos-engine.ps1` (`10/10` `PASS`), and in-cluster experiment (`1de7b8c9-3823-4d1a-abbc-5cb362cda32e`, `RECOVERED` in `27662 ms`) verified (see [docs/phase-2-chaos-engine.md](docs/phase-2-chaos-engine.md))
-
----
-
-## 19. Phase 3: Independent Telemetry Hub (`telemetry-hub`)
-
-### Overview & Architecture
-
-`telemetry-hub` (`port 8082`, Node.js 22+ / TypeScript / Express 5 / Socket.IO 4 / Mongoose 9 / `@kubernetes/client-node`) is an independent, **strictly read-only** observability and incident intelligence plane:
-
-- **Kubernetes as Source of Truth:** Watches `pods`, `deployments`, `replicasets`, and `events` directly in namespace `kubepulse` using Watch streams (with HTTP `410` relist handling, exponential backoff + jitter, and periodic snapshot reconciliation). Continues detecting disruptions even if `chaos-engine` is offline or Pods are deleted directly via `kubectl`.
-- **Optional Read-Only Chaos Correlation:** Queries `CHAOS_ENGINE_URL` (`GET /api/chaos/experiments`) to link `relatedExperimentId` when target Pod and window match, degrading gracefully without blocking monitoring if Chaos Engine is unreachable.
-- **MongoDB Persistence & Degraded Buffering:** Persists permanent `incidents` and TTL-managed `kubernetes_events` + change-only `pod_snapshots`. If MongoDB disconnects temporarily, buffered writes (bounded by `MONGODB_BUFFER_MAX_SIZE`, default `500`) queue in memory and flush automatically upon reconnection.
-- **Least-Privilege Read-Only RBAC (`k8s/telemetry-hub-rbac.yaml`):** `ServiceAccount/telemetry-hub` grants `get`, `list`, `watch` exclusively on `pods`, `events`, `deployments`, and `replicasets` inside `kubepulse` (denies `delete`, `create`, `patch`, `update`, `secrets`, `cluster-admin`, wildcards, and cross-namespace access).
-
-Detailed Phase 3 docs:
-- Service Guide: [telemetry-hub/README.md](telemetry-hub/README.md)
-- Architecture: [docs/PHASE_3_ARCHITECTURE.md](docs/PHASE_3_ARCHITECTURE.md)
-- REST & Socket.IO Contract: [docs/PHASE_3_API.md](docs/PHASE_3_API.md)
-- Incident Lifecycle & Recovery Math: [docs/PHASE_3_INCIDENT_LIFECYCLE.md](docs/PHASE_3_INCIDENT_LIFECYCLE.md)
-- Docker, MongoDB & K8s Deployment: [docs/PHASE_3_DEPLOYMENT.md](docs/PHASE_3_DEPLOYMENT.md)
-- Test & Live Verification Evidence: [docs/PHASE_3_TESTING.md](docs/PHASE_3_TESTING.md)
-
-### Phase 3 Local Development & Testing
-
-```powershell
-cd telemetry-hub
-npm install
-npm run typecheck
-npm run build
-npm test
-npm run dev
-```
-
-### Phase 3 Kubernetes Deployment & Verification
-
-Deploy MongoDB (`k8s/mongodb-statefulset.yaml`) and `telemetry-hub:1.0.0`, verify RBAC & REST/Socket endpoints, and execute end-to-end Chaos -> Telemetry verification:
-
-```powershell
-.\scripts\deploy-telemetry-hub.ps1
-.\scripts\verify-telemetry-hub.ps1
-.\scripts\run-telemetry-test.ps1
-.\scripts\cleanup-telemetry-hub.ps1
-```
-
-### Telemetry Hub REST API (`port 8082`) & Socket.IO
-
-| Method & Path | Purpose |
-| :--- | :--- |
-| `GET /api/telemetry/health` (+ `/live`, `/ready`) | Service status, active K8s watches, MongoDB connectivity/buffer status, optional Chaos Engine status |
-| `GET /api/telemetry/pods` & `/pods/:podUid` | Live normalized Pod states (distinguishes `Running` vs `Ready` and `Terminating`) |
-| `GET /api/telemetry/incidents` (+ `/active`, `/:incidentId`, `/:incidentId/events`) | Paginated/filtered incident records, timeline transitions, and correlated Kubernetes events |
-| `GET /api/telemetry/metrics` | MongoDB-backed MTTR (`average`/`min`/`max`), recovery success rate, and live replica counts |
-| `GET /api/telemetry/events` | Paginated persisted Kubernetes Events |
-| Socket.IO (`:8082`) | Read-only live stream: `cluster:snapshot`, `pod:*`, `incident:*`, `metrics:updated`, `telemetry:status`, `telemetry:error` |
-
-### Phase 3 Completion Checklist
-
-- [x] Independent `telemetry-hub` TypeScript microservice implemented with strict separation of concerns
-- [x] Unit & integration tests passing (`7/7` test files, `18/18` tests passing against real `mongod` v7.0.16)
-- [x] Least-privilege read-only RBAC (`k8s/telemetry-hub-rbac.yaml`) applied and verified on Minikube (`19/19` `kubectl auth can-i` assertions)
-- [x] Live Minikube + local MongoDB + Socket.IO E2E verified (`inc-d18b3897-a603-4769-9512-ac2d63ad1ac7` correlated to Chaos experiment `0c91dff0-8862-4372-8913-306c931e878a`, `RECOVERED` in `27688 ms`, persisted across restart; Phase 1 `13/13` & Phase 2 `10/10` regression passed)
-- [ ] Host Docker build (`telemetry-hub:1.0.0`), `mongo:7` pull, and in-cluster Pod rollout (`.\scripts\deploy-telemetry-hub.ps1` — blocked by sandbox TLS proxy; run on host terminal)
-
----
-
-## 20. Phase 4 — Autonomous Self-Healing, Failure Intelligence & Operational Dashboard
-
-Phase 4 integrates Phases 1–3 into an autonomous Kubernetes resilience platform:
-
-1. **Multi-Mode Chaos (`chaos-engine`, `:8081`)** — Preserves Phase 2 `/api/chaos/kill-pod` and adds `/api/chaos/scenarios` (`POD_TERMINATION`, `REPLICA_DISRUPTION`, `CONTAINER_FAILURE`, `POD_RESTART`, `CPU_STRESS`, `MEMORY_STRESS`, `AVAILABILITY_DISRUPTION`) guarded by `confirmDestructive=true`, optional `X-KubePulse-Token`, namespace allowlists, `403` system/protected blocking, and an explicit `501` response for `NETWORK_DISRUPTION` on Minikube `kindnet`.
-2. **Observability & 11-Category Failure Detection (`telemetry-hub`, `:8082`)** — Watches Pods, Deployments, ReplicaSets, Events, Nodes, Namespaces, and live `metrics.k8s.io` CPU/Memory metrics (gracefully returning `metricsServerAvailable: false` with `null` values if unavailable), plus an HTTP app health probe (`VICTIM_HEALTH_CHECK_URL`) and `60s` Pod/Deployment startup-grace protection.
-3. **Autonomous Self-Healing (`remediation-engine`, `:8083`)** — Listens to Telemetry Hub (`failure:detected`, `failure:updated`, `failure:resolved` + fallback polling), evaluates bounded retries/cooldowns at both target and Deployment level, executes Kubernetes remediations (`RECREATE_UNHEALTHY_POD`, `RESTORE_DEPLOYMENT_REPLICAS`, `ROLLOUT_RESTART_DEPLOYMENT`, `ROLLBACK_DEPLOYMENT`) with `409 Conflict` optimistic-concurrency retries, independently verifies resulting K8s state, and escalates unrecoverable faults (`IMAGE_PULL_BACKOFF`, `NODE_NOT_READY`, exhausted retries, protected targets) without faking success.
-4. **Operational Dashboard (`dashboard/`, `:5173` / `:8080`)** — React + TypeScript UI driven directly by REST + Socket.IO telemetry, chaos capabilities/scenarios, and remediation policy controls.
-
-### Phase 4 Deployment, Verification & Live Minikube E2E
-
+| `victim-service` | `cd victim-service; .\mvnw.cmd test` | 12 JUnit / `@SpringBootTest` tests |
+| `chaos-engine` | `cd chaos-engine; .\mvnw.cmd test` | 19 JUnit / MockMvc / Fabric8 mock tests |
+| `telemetry-hub` | `cd telemetry-hub; npm test` | 23 Vitest / Supertest / `mongodb-memory-server` tests |
+| `remediation-engine` | `cd remediation-engine; npm test` | 7 Vitest policy, K8s retry & verifier tests |
+| `dashboard` | `cd dashboard; npm test` | 8 Vitest / React Testing Library tests |
+
+### Live Cluster Verification Scripts
 ```powershell
 # Verify RBAC, Kustomize, Metrics API, Chaos capabilities, Telemetry & Remediation health
 .\scripts\verify-phase4.ps1 -UseLocalStack
 
-# Execute live Minikube Tests 1-8 against isolated namespace kubepulse-test
+# Execute live Minikube end-to-end resilience scenarios in isolated namespace kubepulse-test
 .\scripts\run-phase4-e2e.ps1
-
-# Deploy full Kubernetes manifests & build containers on Docker host
-.\scripts\deploy-phase4.ps1
 ```
 
-Detailed documentation:
-- [docs/PHASE_4_ARCHITECTURE.md](file:///c:/Mugi/Projects/Kubepluse/docs/PHASE_4_ARCHITECTURE.md)
-- [docs/PHASE_4_SELF_HEALING.md](file:///c:/Mugi/Projects/Kubepluse/docs/PHASE_4_SELF_HEALING.md)
-- [docs/PHASE_4_TESTING.md](file:///c:/Mugi/Projects/Kubepluse/docs/PHASE_4_TESTING.md)
-- [remediation-engine/README.md](file:///c:/Mugi/Projects/Kubepluse/remediation-engine/README.md)
-- [dashboard/README.md](file:///c:/Mugi/Projects/Kubepluse/dashboard/README.md)
+---
 
-### Phase 4 Completion Checklist
+## Detailed Documentation
 
-- [x] Existing Phase 1–3 functionality preserved and verified against Minikube (`verify.ps1` 13/13, `verify-chaos-engine.ps1` 10/10, `verify-telemetry-hub.ps1` 14/14)
-- [x] `chaos-engine` multi-mode scenario orchestration + `403`/`501` boundary guards implemented & unit tested (`19/19` passing)
-- [x] `telemetry-hub` `metrics.k8s.io` observability + 11-category deduplicated failure classifier (`23/23` unit/integration tests passing)
-- [x] `remediation-engine` policy engine, K8s `409 Conflict` retry execution & independent recovery verification (`7/7` tests passing)
-- [x] React `dashboard/` built cleanly with zero TS/build errors and live browser verification (`4/4` tests passing)
-- [x] Least-privilege RBAC across all 3 backend ServiceAccounts + isolated `kubepulse-test` namespace verified via `kubectl auth can-i`
-- [x] Live Minikube Tests 1–8 (`run-phase4-e2e.ps1` `8/8 PASS`) + live `MEMORY_STRESS` OOM classification verified
-- [ ] Host Docker image rebuilds (`chaos-engine:1.0.0`, `telemetry-hub:1.0.0`, `remediation-engine:1.0.0`, `kubepulse-dashboard:1.0.0`) via `.\scripts\deploy-phase4.ps1` (external Docker Hub base pulls hit `auth.docker.io` x509 inside sandbox proxy; execute from Docker Desktop host terminal)
+- [Architecture & API Reference (Phase 4)](docs/PHASE_4_ARCHITECTURE.md)
+- [Self-Healing Policy & Verification Design](docs/PHASE_4_SELF_HEALING.md)
+- [Phase 4 Testing & Live E2E Evidence](docs/PHASE_4_TESTING.md)
+- [Telemetry Hub Architecture](docs/PHASE_3_ARCHITECTURE.md) & [Incident Lifecycle](docs/PHASE_3_INCIDENT_LIFECYCLE.md)
+- [Chaos Engine Architecture & Safety](docs/phase-2-chaos-engine.md)
+- [Service Guides](dashboard/README.md) · [Telemetry Hub](telemetry-hub/README.md) · [Remediation Engine](remediation-engine/README.md)
+
+---
+
+## Cleanup
+
+Remove project namespaces and Kubernetes resources (keeps Minikube intact):
+```powershell
+.\scripts\cleanup.ps1
+```
+Delete the Minikube cluster as well:
+```powershell
+.\scripts\cleanup.ps1 -DeleteCluster
+```
