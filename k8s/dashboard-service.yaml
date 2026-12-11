@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: kubepulse-dashboard
+  namespace: kubepulse
+  labels:
+    app: kubepulse-dashboard
+    app.kubernetes.io/name: kubepulse-dashboard
+    app.kubernetes.io/part-of: kubepulse
+spec:
+  type: ClusterIP
+  selector:
+    app: kubepulse-dashboard
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+      protocol: TCP

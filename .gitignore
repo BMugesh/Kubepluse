@@ -37,6 +37,7 @@ Desktop.ini
 # Secrets and local environment files
 .env
 .env.*
+!.env.example
 *.pem
 *.key
 *.crt

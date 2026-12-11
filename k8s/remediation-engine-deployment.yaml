@@ -1,0 +1,98 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: remediation-engine
+  namespace: kubepulse
+  labels:
+    app: remediation-engine
+    app.kubernetes.io/name: remediation-engine
+    app.kubernetes.io/part-of: kubepulse
+    app.kubernetes.io/version: "1.0.0"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: remediation-engine
+  template:
+    metadata:
+      labels:
+        app: remediation-engine
+        app.kubernetes.io/name: remediation-engine
+        app.kubernetes.io/part-of: kubepulse
+        app.kubernetes.io/version: "1.0.0"
+    spec:
+      serviceAccountName: remediation-engine
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: remediation-engine
+          image: remediation-engine:1.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8083
+              protocol: TCP
+          env:
+            - name: NODE_ENV
+              value: "production"
+            - name: PORT
+              value: "8083"
+            - name: HOST
+              value: "0.0.0.0"
+            - name: MONGODB_URI
+              value: "mongodb://mongodb.kubepulse.svc.cluster.local:27017/kubepulse"
+            - name: TELEMETRY_HUB_URL
+              value: "http://telemetry-hub.kubepulse.svc.cluster.local:8082"
+            - name: ALLOWED_NAMESPACES
+              value: "kubepulse,kubepulse-test"
+            - name: PROTECTED_DEPLOYMENTS
+              value: "chaos-engine,telemetry-hub,remediation-engine,mongodb,kubepulse-dashboard"
+            - name: AUTO_HEAL_ENABLED
+              value: "true"
+            - name: AUTO_ROLLBACK_ENABLED
+              value: "false"
+            - name: MAX_RETRIES_PER_RESOURCE
+              value: "2"
+            - name: COOLDOWN_MS
+              value: "30000"
+            - name: VERIFICATION_TIMEOUT_MS
+              value: "60000"
+            - name: VERIFICATION_POLL_INTERVAL_MS
+              value: "2000"
+            - name: CORS_ORIGINS
+              value: "http://localhost:5173,http://localhost:8080,http://localhost:3000"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 160Mi
+            limits:
+              cpu: 400m
+              memory: 320Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          livenessProbe:
+            httpGet:
+              path: /api/remediation/health/live
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /api/remediation/health/ready
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3

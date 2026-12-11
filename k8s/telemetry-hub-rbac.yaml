@@ -42,3 +42,38 @@ roleRef:
   kind: Role
   name: telemetry-hub
   apiGroup: rbac.authorization.k8s.io
+---
+# Phase 4 cluster-scoped READ-ONLY visibility limited strictly to Nodes, Namespaces, and Metrics Server.
+# Does NOT grant cluster-wide Pod, Secret, or write permissions (Phase 3 least-privilege invariant preserved).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: telemetry-hub-cluster-observer
+  labels:
+    app: telemetry-hub
+    app.kubernetes.io/name: telemetry-hub
+    app.kubernetes.io/part-of: kubepulse
+rules:
+  - apiGroups: [""]
+    resources: ["nodes", "namespaces"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["nodes", "pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: telemetry-hub-cluster-observer
+  labels:
+    app: telemetry-hub
+    app.kubernetes.io/name: telemetry-hub
+    app.kubernetes.io/part-of: kubepulse
+subjects:
+  - kind: ServiceAccount
+    name: telemetry-hub
+    namespace: kubepulse
+roleRef:
+  kind: ClusterRole
+  name: telemetry-hub-cluster-observer
+  apiGroup: rbac.authorization.k8s.io

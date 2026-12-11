@@ -5,6 +5,7 @@ import type { MonitoredPod } from '../types/kubernetes.types.js';
 import type { MonitoringStatus, WatchStatus } from '../types/telemetry.types.js';
 import { BoundedDeduplicationCache } from '../utils/idempotency.utils.js';
 import { createChildLogger } from '../utils/logger.js';
+import type { FailureClassifierService } from './failure-classifier.service.js';
 import type { IncidentDetectionService } from './incident-detection.service.js';
 import type { PodDiscoveryService } from './pod-discovery.service.js';
 
@@ -18,8 +19,12 @@ export interface WatchEventListener {
   onError(message: string): void;
 }
 
+type WatchResourceKind = 'pods' | 'deployments' | 'replicasets' | 'events';
+
 interface WatchRegistration {
-  key: 'pods' | 'deployments' | 'replicasets' | 'events';
+  key: string;
+  resourceKind: WatchResourceKind;
+  namespace: string;
   path: string;
   controller: AbortController | null;
   reconnectTimer: NodeJS.Timeout | null;
@@ -30,7 +35,8 @@ interface WatchRegistration {
 export class KubernetesWatcherService {
   private readonly dedupCache = new BoundedDeduplicationCache(4000, 10 * 60 * 1000);
   private readonly listeners: WatchEventListener[] = [];
-  private readonly registrations = new Map<WatchRegistration['key'], WatchRegistration>();
+  private readonly registrations = new Map<string, WatchRegistration>();
+  private readonly watchedNamespaces: string[];
   private eventQueue: Promise<void> = Promise.resolve();
   private reconciliationTimer: NodeJS.Timeout | null = null;
   private isRunning = false;
@@ -47,24 +53,47 @@ export class KubernetesWatcherService {
     private readonly namespace = config.kubernetesNamespace,
     private readonly reconnectBaseMs = config.watchReconnectBaseMs,
     private readonly reconnectMaxMs = config.watchReconnectMaxMs,
-    private readonly reconciliationIntervalMs = config.reconciliationIntervalMs
+    private readonly reconciliationIntervalMs = config.reconciliationIntervalMs,
+    private readonly failureClassifier?: FailureClassifierService,
+    additionalNamespaces: string[] = []
   ) {
-    const keys: Array<[WatchRegistration['key'], string]> = [
-      ['replicasets', `/apis/apps/v1/namespaces/${this.namespace}/replicasets`],
-      ['deployments', `/apis/apps/v1/namespaces/${this.namespace}/deployments`],
-      ['pods', `/api/v1/namespaces/${this.namespace}/pods`],
-      ['events', `/api/v1/namespaces/${this.namespace}/events`]
+    this.watchedNamespaces = [
+      this.namespace,
+      ...additionalNamespaces.filter((ns) => ns && ns !== this.namespace)
     ];
 
-    for (const [key, path] of keys) {
-      this.registrations.set(key, {
-        key,
-        path,
-        controller: null,
-        reconnectTimer: null,
-        reconnectAttempt: 0,
-        resourceVersion: undefined
+    if (this.failureClassifier) {
+      this.incidentDetection.addListener({
+        onIncidentCreated: () => {},
+        onIncidentUpdated: () => {},
+        onIncidentRecovered: (incident) => {
+          void this.failureClassifier?.resolveFromRecoveredIncident(incident);
+        },
+        onIncidentFailed: () => {}
       });
+    }
+
+    for (const ns of this.watchedNamespaces) {
+      const suffix = ns === this.namespace ? '' : `:${ns}`;
+      const defs: Array<[WatchResourceKind, string]> = [
+        ['replicasets', `/apis/apps/v1/namespaces/${ns}/replicasets`],
+        ['deployments', `/apis/apps/v1/namespaces/${ns}/deployments`],
+        ['pods', `/api/v1/namespaces/${ns}/pods`],
+        ['events', `/api/v1/namespaces/${ns}/events`]
+      ];
+      for (const [resourceKind, path] of defs) {
+        const key = `${resourceKind}${suffix}`;
+        this.registrations.set(key, {
+          key,
+          resourceKind,
+          namespace: ns,
+          path,
+          controller: null,
+          reconnectTimer: null,
+          reconnectAttempt: 0,
+          resourceVersion: undefined
+        });
+      }
     }
   }
 
@@ -95,14 +124,23 @@ export class KubernetesWatcherService {
     this.watchStatus = 'INITIALIZING';
     this.emitStatus();
 
-    log.info({ namespace: this.namespace }, 'Starting Kubernetes monitoring watches');
+    log.info(
+      { namespace: this.namespace, watchedNamespaces: this.watchedNamespaces },
+      'Starting Kubernetes monitoring watches'
+    );
 
     // Start ReplicaSets & Deployments before Pods so ownership resolution is populated
-    await this.syncAndWatch('replicasets');
-    await this.syncAndWatch('deployments');
-    await this.syncAndWatch('pods');
+    for (const kind of ['replicasets', 'deployments', 'pods', 'events'] as WatchResourceKind[]) {
+      for (const reg of this.registrations.values()) {
+        if (reg.resourceKind === kind) {
+          await this.syncAndWatch(reg.key);
+          if (kind === 'pods' && reg.namespace === this.namespace) {
+            this.incidentDetection.markBaselineSeeded();
+          }
+        }
+      }
+    }
     this.incidentDetection.markBaselineSeeded();
-    await this.syncAndWatch('events');
 
     if (this.kubernetesConnected) {
       this.watchStatus = 'ACTIVE';
@@ -151,45 +189,50 @@ export class KubernetesWatcherService {
       return;
     }
     try {
-      const rsList = await this.clients.appsApi.listNamespacedReplicaSet({ namespace: this.namespace });
-      for (const rs of rsList.items ?? []) {
-        this.podDiscovery.upsertReplicaSet(rs);
-      }
-
-      const depList = await this.clients.appsApi.listNamespacedDeployment({ namespace: this.namespace });
-      for (const dep of depList.items ?? []) {
-        const normalized = this.podDiscovery.upsertDeployment(dep);
-        await this.incidentDetection.handleDeploymentModified(normalized);
-      }
-
-      const podList = await this.clients.coreApi.listNamespacedPod({ namespace: this.namespace });
-      const liveUids = new Set<string>();
-      for (const rawPod of podList.items ?? []) {
-        if (!this.podDiscovery.isMonitoredPodObject(rawPod)) {
-          continue;
+      for (const ns of this.watchedNamespaces) {
+        const rsList = await this.clients.appsApi.listNamespacedReplicaSet({ namespace: ns });
+        for (const rs of rsList.items ?? []) {
+          this.podDiscovery.upsertReplicaSet(rs);
         }
-        const uid = rawPod.metadata?.uid;
-        if (uid) {
-          liveUids.add(uid);
-        }
-        const { previous, current } = this.podDiscovery.upsertPod(rawPod);
-        if (!previous) {
-          await this.incidentDetection.handlePodAdded(current);
-          this.emitPodAdded(current);
-        } else if (hasPodChanged(previous, current)) {
-          await this.incidentDetection.handlePodModified(previous, current);
-          this.emitPodUpdated(current);
-        }
-      }
 
-      // Detect any pod deletions missed during a watch disconnection window
-      for (const cached of this.podDiscovery.getPods({ namespace: this.namespace })) {
-        if (!liveUids.has(cached.podUid)) {
-          const removed = this.podDiscovery.removePodByUid(cached.podUid);
-          if (removed) {
-            const deleted: MonitoredPod = { ...removed, state: 'Deleted', ready: false };
-            await this.incidentDetection.handlePodDeleted(removed, deleted);
-            this.emitPodDeleted(deleted);
+        const depList = await this.clients.appsApi.listNamespacedDeployment({ namespace: ns });
+        for (const dep of depList.items ?? []) {
+          const normalized = this.podDiscovery.upsertDeployment(dep);
+          await this.incidentDetection.handleDeploymentModified(normalized);
+          await this.failureClassifier?.evaluateDeployment(normalized);
+        }
+
+        const podList = await this.clients.coreApi.listNamespacedPod({ namespace: ns });
+        const liveUids = new Set<string>();
+        for (const rawPod of podList.items ?? []) {
+          if (!this.podDiscovery.isMonitoredPodObject(rawPod)) {
+            continue;
+          }
+          const uid = rawPod.metadata?.uid;
+          if (uid) {
+            liveUids.add(uid);
+          }
+          const { previous, current } = this.podDiscovery.upsertPod(rawPod);
+          await this.failureClassifier?.evaluatePod(previous, current);
+          if (!previous) {
+            await this.incidentDetection.handlePodAdded(current);
+            this.emitPodAdded(current);
+          } else if (hasPodChanged(previous, current)) {
+            await this.incidentDetection.handlePodModified(previous, current);
+            this.emitPodUpdated(current);
+          }
+        }
+
+        // Detect any pod deletions missed during a watch disconnection window
+        for (const cached of this.podDiscovery.getPods({ namespace: ns })) {
+          if (!liveUids.has(cached.podUid)) {
+            const removed = this.podDiscovery.removePodByUid(cached.podUid);
+            if (removed) {
+              const deleted: MonitoredPod = { ...removed, state: 'Deleted', ready: false };
+              await this.incidentDetection.handlePodDeleted(removed, deleted);
+              await this.failureClassifier?.handlePodRemoved(deleted);
+              this.emitPodDeleted(deleted);
+            }
           }
         }
       }
@@ -213,7 +256,7 @@ export class KubernetesWatcherService {
   }
 
   async handleWatchCallback(
-    key: WatchRegistration['key'],
+    key: string,
     phase: string,
     apiObj: any
   ): Promise<void> {
@@ -247,22 +290,24 @@ export class KubernetesWatcherService {
     }
 
     const reg = this.registrations.get(key);
+    const kind = reg?.resourceKind ?? (key.split(':')[0] as WatchResourceKind);
     if (reg && rv) {
       reg.resourceVersion = rv;
     }
 
-    if (key === 'replicasets') {
+    if (kind === 'replicasets') {
       this.podDiscovery.upsertReplicaSet(apiObj as k8s.V1ReplicaSet);
       return;
     }
 
-    if (key === 'deployments') {
+    if (kind === 'deployments') {
       const normalized = this.podDiscovery.upsertDeployment(apiObj as k8s.V1Deployment);
       await this.incidentDetection.handleDeploymentModified(normalized);
+      await this.failureClassifier?.evaluateDeployment(normalized);
       return;
     }
 
-    if (key === 'pods') {
+    if (kind === 'pods') {
       const rawPod = apiObj as k8s.V1Pod;
       if (!this.podDiscovery.isMonitoredPodObject(rawPod)) {
         return;
@@ -270,9 +315,11 @@ export class KubernetesWatcherService {
       if (phase === 'DELETED') {
         const { previous, deleted } = this.podDiscovery.markPodDeleted(rawPod);
         await this.incidentDetection.handlePodDeleted(previous, deleted);
+        await this.failureClassifier?.handlePodRemoved(deleted);
         this.emitPodDeleted(deleted);
       } else {
         const { previous, current } = this.podDiscovery.upsertPod(rawPod);
+        await this.failureClassifier?.evaluatePod(previous, current);
         if (!previous && phase === 'ADDED') {
           await this.incidentDetection.handlePodAdded(current);
           this.emitPodAdded(current);
@@ -284,20 +331,21 @@ export class KubernetesWatcherService {
       return;
     }
 
-    if (key === 'events') {
+    if (kind === 'events') {
       const normalizedEvent = this.podDiscovery.normalizeEvent(apiObj as k8s.CoreV1Event);
       await this.incidentDetection.handleKubernetesEvent(normalizedEvent);
+      await this.failureClassifier?.evaluateKubernetesEvent(normalizedEvent);
     }
   }
 
-  private async syncAndWatch(key: WatchRegistration['key']): Promise<void> {
+  private async syncAndWatch(key: string): Promise<void> {
     const reg = this.registrations.get(key);
     if (!reg || !this.isRunning) {
       return;
     }
 
     try {
-      reg.resourceVersion = await this.relistResource(key);
+      reg.resourceVersion = await this.relistResource(reg);
       this.kubernetesConnected = true;
       this.lastError = null;
       this.lastReconciledAt = new Date().toISOString();
@@ -364,35 +412,40 @@ export class KubernetesWatcherService {
     }
   }
 
-  private async relistResource(key: WatchRegistration['key']): Promise<string | undefined> {
-    if (key === 'replicasets') {
-      const list = await this.clients.appsApi.listNamespacedReplicaSet({ namespace: this.namespace });
+  private async relistResource(reg: WatchRegistration): Promise<string | undefined> {
+    const kind = reg.resourceKind;
+    const ns = reg.namespace;
+
+    if (kind === 'replicasets') {
+      const list = await this.clients.appsApi.listNamespacedReplicaSet({ namespace: ns });
       for (const item of list.items ?? []) {
         this.podDiscovery.upsertReplicaSet(item);
       }
       return list.metadata?.resourceVersion;
     }
 
-    if (key === 'deployments') {
-      const list = await this.clients.appsApi.listNamespacedDeployment({ namespace: this.namespace });
+    if (kind === 'deployments') {
+      const list = await this.clients.appsApi.listNamespacedDeployment({ namespace: ns });
       for (const item of list.items ?? []) {
         const normalized = this.podDiscovery.upsertDeployment(item);
         await this.incidentDetection.handleDeploymentModified(normalized);
+        await this.failureClassifier?.evaluateDeployment(normalized);
       }
       return list.metadata?.resourceVersion;
     }
 
-    if (key === 'pods') {
-      const list = await this.clients.coreApi.listNamespacedPod({ namespace: this.namespace });
+    if (kind === 'pods') {
+      const list = await this.clients.coreApi.listNamespacedPod({ namespace: ns });
       for (const item of list.items ?? []) {
         if (this.podDiscovery.isMonitoredPodObject(item)) {
-          this.podDiscovery.upsertPod(item);
+          const { current } = this.podDiscovery.upsertPod(item);
+          await this.failureClassifier?.evaluatePod(undefined, current);
         }
       }
       return list.metadata?.resourceVersion;
     }
 
-    const list = await this.clients.coreApi.listNamespacedEvent({ namespace: this.namespace });
+    const list = await this.clients.coreApi.listNamespacedEvent({ namespace: ns });
     return list.metadata?.resourceVersion;
   }
 
@@ -405,7 +458,7 @@ export class KubernetesWatcherService {
     return next;
   }
 
-  private scheduleReconnect(key: WatchRegistration['key']): void {
+  private scheduleReconnect(key: string): void {
     const reg = this.registrations.get(key);
     if (!reg || !this.isRunning || reg.reconnectTimer !== null) {
       return;

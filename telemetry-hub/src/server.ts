@@ -4,12 +4,14 @@ import { DatabaseManager } from './config/database.js';
 import { config } from './config/environment.js';
 import { createKubernetesClients } from './config/kubernetes.js';
 import { createSocketServer } from './config/socket.js';
+import { ClusterController } from './controllers/cluster.controller.js';
 import { EventController } from './controllers/event.controller.js';
 import { HealthController } from './controllers/health.controller.js';
 import { IncidentController } from './controllers/incident.controller.js';
 import { MetricsController } from './controllers/metrics.controller.js';
 import { PodController } from './controllers/pod.controller.js';
 import { ChaosEngineIntegrationService } from './services/chaos-engine-integration.service.js';
+import { FailureClassifierService } from './services/failure-classifier.service.js';
 import { IncidentCorrelationService } from './services/incident-correlation.service.js';
 import { IncidentDetectionService } from './services/incident-detection.service.js';
 import { IncidentPersistenceService } from './services/incident-persistence.service.js';
@@ -17,6 +19,7 @@ import { KubernetesWatcherService } from './services/kubernetes-watcher.service.
 import { MetricsService } from './services/metrics.service.js';
 import { PodDiscoveryService } from './services/pod-discovery.service.js';
 import { RecoveryCalculatorService } from './services/recovery-calculator.service.js';
+import { ResourceMetricsService } from './services/resource-metrics.service.js';
 import { TelemetryGateway } from './sockets/telemetry.gateway.js';
 import { createChildLogger } from './utils/logger.js';
 
@@ -42,17 +45,27 @@ export async function startTelemetryHub(): Promise<TelemetryServerRuntime> {
   );
 
   const k8sClients = createKubernetesClients();
+  const failureClassifier = new FailureClassifierService(persistenceService);
+  const resourceMetrics = new ResourceMetricsService(k8sClients, podDiscovery);
   const watcherService = new KubernetesWatcherService(
     k8sClients,
     podDiscovery,
-    incidentDetection
+    incidentDetection,
+    config.kubernetesNamespace,
+    config.watchReconnectBaseMs,
+    config.watchReconnectMaxMs,
+    config.reconciliationIntervalMs,
+    failureClassifier,
+    config.additionalNamespaces
   );
   const metricsService = new MetricsService(
     podDiscovery,
     incidentDetection,
     persistenceService,
     recoveryCalculator,
-    databaseManager
+    databaseManager,
+    failureClassifier,
+    resourceMetrics
   );
 
   const app = createApp({
@@ -60,7 +73,14 @@ export async function startTelemetryHub(): Promise<TelemetryServerRuntime> {
     pods: new PodController(podDiscovery),
     incidents: new IncidentController(persistenceService, incidentDetection, databaseManager),
     metrics: new MetricsController(metricsService),
-    events: new EventController(persistenceService, databaseManager)
+    events: new EventController(persistenceService, databaseManager),
+    cluster: new ClusterController(
+      podDiscovery,
+      failureClassifier,
+      resourceMetrics,
+      persistenceService,
+      databaseManager
+    )
   });
 
   const httpServer = createServer(app);
@@ -71,12 +91,23 @@ export async function startTelemetryHub(): Promise<TelemetryServerRuntime> {
     incidentDetection,
     metricsService,
     watcherService,
-    databaseManager
+    databaseManager,
+    failureClassifier,
+    resourceMetrics,
+    persistenceService
   );
 
+  databaseManager.onConnected(async () => {
+    await incidentDetection.rehydrateActiveIncidents();
+    await failureClassifier.rehydrateActiveFailures();
+  });
   await databaseManager.connect();
-  await incidentDetection.rehydrateActiveIncidents();
+  if (databaseManager.isConnected()) {
+    await incidentDetection.rehydrateActiveIncidents();
+    await failureClassifier.rehydrateActiveFailures();
+  }
   await watcherService.start();
+  resourceMetrics.start();
   incidentDetection.startTimeoutMonitor();
   void chaosIntegration.checkHealth();
 
@@ -104,6 +135,7 @@ export async function startTelemetryHub(): Promise<TelemetryServerRuntime> {
     log.info('Initiating graceful shutdown of Telemetry Hub');
 
     incidentDetection.stopTimeoutMonitor();
+    resourceMetrics.stop();
     await watcherService.stop();
 
     await new Promise<void>((resolve) => {

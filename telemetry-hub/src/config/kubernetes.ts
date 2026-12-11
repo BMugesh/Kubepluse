@@ -8,6 +8,7 @@ export interface KubernetesClients {
   coreApi: k8s.CoreV1Api;
   appsApi: k8s.AppsV1Api;
   watch: k8s.Watch;
+  metricsClient: k8s.Metrics;
   mode: 'in-cluster' | 'kubeconfig';
 }
 
@@ -28,6 +29,7 @@ export function createKubernetesClients(): KubernetesClients {
     coreApi: kubeConfig.makeApiClient(k8s.CoreV1Api),
     appsApi: kubeConfig.makeApiClient(k8s.AppsV1Api),
     watch: new k8s.Watch(kubeConfig),
+    metricsClient: new k8s.Metrics(kubeConfig),
     mode
   };
 }

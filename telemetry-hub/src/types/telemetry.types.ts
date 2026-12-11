@@ -1,5 +1,10 @@
-import type { IncidentRecord, TelemetryMetrics } from './incident.types.js';
-import type { MonitoredDeployment, MonitoredPod } from './kubernetes.types.js';
+import type { FailureRecord, IncidentRecord, RemediationSummaryRecord, TelemetryMetrics } from './incident.types.js';
+import type {
+  ClusterNodeInfo,
+  MonitoredDeployment,
+  MonitoredPod,
+  NamespaceSummary
+} from './kubernetes.types.js';
 
 export type WatchStatus = 'INITIALIZING' | 'ACTIVE' | 'RECONNECTING' | 'DEGRADED' | 'STOPPED';
 
@@ -30,6 +35,16 @@ export interface ChaosEngineIntegrationStatus {
   lastError: string | null;
 }
 
+export interface RemediationEngineIntegrationStatus {
+  configured: boolean;
+  available: boolean;
+  status: 'UP' | 'DEGRADED' | 'DISABLED';
+  url: string | null;
+  autoHealEnabled: boolean | null;
+  lastCheckedAt: string | null;
+  lastError: string | null;
+}
+
 export interface ChaosExperimentCorrelation {
   experimentId: string;
   status: string;
@@ -44,11 +59,17 @@ export interface ChaosExperimentCorrelation {
 export interface ClusterSnapshotPayload {
   victimPods: MonitoredPod[];
   chaosEnginePods: MonitoredPod[];
+  allPods: MonitoredPod[];
   victimDeployment: MonitoredDeployment | null;
   chaosEngineDeployment: MonitoredDeployment | null;
+  deployments: MonitoredDeployment[];
+  nodes: ClusterNodeInfo[];
+  namespaces: NamespaceSummary[];
   desiredReplicaCount: number;
   readyReplicaCount: number;
   activeIncidents: IncidentRecord[];
+  activeFailures: FailureRecord[];
+  recentRemediations: RemediationSummaryRecord[];
   metrics: TelemetryMetrics;
   monitoring: MonitoringStatus;
   persistence: PersistenceStatus;

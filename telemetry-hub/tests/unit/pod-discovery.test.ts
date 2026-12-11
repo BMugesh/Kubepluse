@@ -137,4 +137,17 @@ describe('PodDiscoveryService', () => {
     expect(current.replicaSetName).toBe('victim-service-6c44cf5789');
     expect(current.workloadRole).toBe('victim');
   });
+
+  it('monitors disposable workloads in opted-in auxiliary namespaces such as kubepulse-test', () => {
+    const discovery = new PodDiscoveryService();
+    const sandboxPod = makePod({
+      metadata: {
+        name: 'disposable-victim-1',
+        namespace: 'kubepulse-test',
+        uid: 'uid-sandbox-1',
+        labels: { app: 'disposable-victim' }
+      }
+    });
+    expect(discovery.isMonitoredPodObject(sandboxPod)).toBe(true);
+  });
 });

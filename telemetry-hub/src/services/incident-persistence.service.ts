@@ -1,9 +1,19 @@
 import { config } from '../config/environment.js';
 import type { DatabaseManager } from '../config/database.js';
+import { FailureModel } from '../models/failure.model.js';
 import { IncidentModel } from '../models/incident.model.js';
 import { KubernetesEventModel } from '../models/kubernetes-event.model.js';
 import { PodSnapshotModel } from '../models/pod-snapshot.model.js';
-import type { IncidentRecord, IncidentSeverity, IncidentStatus } from '../types/incident.types.js';
+import { RemediationReadModel } from '../models/remediation.model.js';
+import type {
+  FailureCategory,
+  FailureRecord,
+  FailureStatus,
+  IncidentRecord,
+  IncidentSeverity,
+  IncidentStatus,
+  RemediationSummaryRecord
+} from '../types/incident.types.js';
 import type { MonitoredPod, NormalizedK8sEvent } from '../types/kubernetes.types.js';
 import { createChildLogger } from '../utils/logger.js';
 
@@ -33,7 +43,26 @@ export interface EventQueryOptions {
 type PendingOperation =
   | { kind: 'incident'; payload: IncidentRecord }
   | { kind: 'event'; payload: NormalizedK8sEvent }
-  | { kind: 'snapshot'; payload: MonitoredPod };
+  | { kind: 'snapshot'; payload: MonitoredPod }
+  | { kind: 'failure'; payload: FailureRecord };
+
+export interface FailureQueryOptions {
+  page: number;
+  limit: number;
+  status?: FailureStatus;
+  category?: FailureCategory;
+  severity?: IncidentSeverity;
+  namespace?: string;
+}
+
+export interface RemediationAggregateStats {
+  total: number;
+  succeeded: number;
+  failed: number;
+  escalated: number;
+  averageDurationMs: number | null;
+  averageDetectionLatencyMs: number | null;
+}
 
 export interface IncidentAggregateStats {
   totalIncidents: number;
@@ -132,6 +161,25 @@ export class IncidentPersistenceService {
     }
   }
 
+  async persistFailure(failure: FailureRecord): Promise<boolean> {
+    if (!this.databaseManager.isConnected()) {
+      this.enqueue({ kind: 'failure', payload: cloneFailure(failure) });
+      return false;
+    }
+
+    try {
+      await this.writeFailureToMongo(failure);
+      return true;
+    } catch (err) {
+      log.error(
+        { failureId: failure.failureId, err: err instanceof Error ? err.message : String(err) },
+        'Failed to persist failure record; buffering in memory'
+      );
+      this.enqueue({ kind: 'failure', payload: cloneFailure(failure) });
+      return false;
+    }
+  }
+
   async flushPendingWrites(): Promise<number> {
     if (this.isFlushing || !this.databaseManager.isConnected() || this.pendingQueue.length === 0) {
       return 0;
@@ -150,6 +198,8 @@ export class IncidentPersistenceService {
             await this.writeIncidentToMongo(next.payload);
           } else if (next.kind === 'event') {
             await this.writeEventToMongo(next.payload);
+          } else if (next.kind === 'failure') {
+            await this.writeFailureToMongo(next.payload);
           } else {
             await this.writeSnapshotToMongo(next.payload);
           }
@@ -215,12 +265,110 @@ export class IncidentPersistenceService {
   }
 
   async getActiveIncidentsFromDb(): Promise<IncidentRecord[]> {
+    if (!this.databaseManager.isConnected()) {
+      return [];
+    }
     const docs = await IncidentModel.find({
       status: { $in: ['DETECTED', 'INVESTIGATING', 'RECOVERING'] }
     })
       .sort({ detectionTimestamp: -1 })
       .lean();
     return docs.map(toIncidentRecord);
+  }
+
+  async getActiveFailuresFromDb(): Promise<FailureRecord[]> {
+    if (!this.databaseManager.isConnected()) {
+      return [];
+    }
+    const docs = await FailureModel.find({
+      status: { $in: ['OPEN', 'REMEDIATING', 'ESCALATED'] }
+    })
+      .sort({ firstObservedAt: -1 })
+      .lean();
+    return docs.map(toFailureRecord);
+  }
+
+  async queryFailures(options: FailureQueryOptions): Promise<{
+    items: FailureRecord[];
+    total: number;
+    page: number;
+    limit: number;
+  }> {
+    const query: Record<string, unknown> = {};
+    if (options.status) query.status = options.status;
+    if (options.category) query.category = options.category;
+    if (options.severity) query.severity = options.severity;
+    if (options.namespace) query.namespace = options.namespace;
+
+    const skip = (options.page - 1) * options.limit;
+    const [docs, total] = await Promise.all([
+      FailureModel.find(query).sort({ lastObservedAt: -1 }).skip(skip).limit(options.limit).lean(),
+      FailureModel.countDocuments(query)
+    ]);
+    return {
+      items: docs.map(toFailureRecord),
+      total,
+      page: options.page,
+      limit: options.limit
+    };
+  }
+
+  async getFailureById(failureId: string): Promise<FailureRecord | null> {
+    if (!this.databaseManager.isConnected()) return null;
+    const doc = await FailureModel.findOne({ failureId }).lean();
+    return doc ? toFailureRecord(doc) : null;
+  }
+
+  async queryRemediations(limit = 50): Promise<RemediationSummaryRecord[]> {
+    if (!this.databaseManager.isConnected()) return [];
+    const docs = await RemediationReadModel.find({})
+      .sort({ startedAt: -1 })
+      .limit(limit)
+      .lean();
+    return docs.map(toRemediationSummaryRecord);
+  }
+
+  async getRemediationAggregateStats(): Promise<RemediationAggregateStats> {
+    if (!this.databaseManager.isConnected()) {
+      return {
+        total: 0,
+        succeeded: 0,
+        failed: 0,
+        escalated: 0,
+        averageDurationMs: null,
+        averageDetectionLatencyMs: null
+      };
+    }
+
+    const [remStatuses, remTiming, detectTiming] = await Promise.all([
+      RemediationReadModel.aggregate<{ _id: string; count: number }>([
+        { $group: { _id: '$status', count: { $sum: 1 } } }
+      ]),
+      RemediationReadModel.aggregate<{ _id: null; avgMs: number }>([
+        { $match: { status: 'SUCCEEDED', durationMs: { $ne: null, $gte: 0 } } },
+        { $group: { _id: null, avgMs: { $avg: '$durationMs' } } }
+      ]),
+      FailureModel.aggregate<{ _id: null; avgMs: number }>([
+        { $match: { detectionLatencyMs: { $ne: null, $gte: 0 } } },
+        { $group: { _id: null, avgMs: { $avg: '$detectionLatencyMs' } } }
+      ])
+    ]);
+
+    const map = new Map<string, number>();
+    let total = 0;
+    for (const s of remStatuses) {
+      map.set(s._id, s.count);
+      total += s.count;
+    }
+
+    return {
+      total,
+      succeeded: map.get('SUCCEEDED') ?? 0,
+      failed: map.get('FAILED') ?? 0,
+      escalated: map.get('ESCALATED') ?? 0,
+      averageDurationMs: remTiming[0] ? Math.round(remTiming[0].avgMs) : null,
+      averageDetectionLatencyMs: detectTiming[0] ? Math.round(detectTiming[0].avgMs) : null
+    };
   }
 
   async queryEvents(options: EventQueryOptions): Promise<{
@@ -406,6 +554,93 @@ export class IncidentPersistenceService {
       observedAt: new Date(pod.lastObservedTimestamp)
     });
   }
+
+  private async writeFailureToMongo(failure: FailureRecord): Promise<void> {
+    await FailureModel.findOneAndUpdate(
+      { failureId: failure.failureId },
+      {
+        $set: {
+          dedupKey: failure.dedupKey,
+          category: failure.category,
+          severity: failure.severity,
+          resourceKind: failure.resourceKind,
+          resourceName: failure.resourceName,
+          resourceUid: failure.resourceUid,
+          namespace: failure.namespace,
+          deploymentName: failure.deploymentName,
+          status: failure.status,
+          message: failure.message,
+          occurrenceCount: failure.occurrenceCount,
+          firstObservedAt: failure.firstObservedAt,
+          lastObservedAt: failure.lastObservedAt,
+          resolvedAt: failure.resolvedAt,
+          detectionLatencyMs: failure.detectionLatencyMs,
+          relatedExperimentId: failure.relatedExperimentId,
+          relatedIncidentId: failure.relatedIncidentId,
+          relatedRemediationId: failure.relatedRemediationId,
+          telemetry: failure.telemetry
+        }
+      },
+      { upsert: true, returnDocument: 'after', runValidators: true }
+    );
+  }
+}
+
+function cloneFailure(failure: FailureRecord): FailureRecord {
+  return {
+    ...failure,
+    firstObservedAt: new Date(failure.firstObservedAt),
+    lastObservedAt: new Date(failure.lastObservedAt),
+    resolvedAt: failure.resolvedAt ? new Date(failure.resolvedAt) : null,
+    telemetry: { ...failure.telemetry }
+  };
+}
+
+function toFailureRecord(doc: Record<string, any>): FailureRecord {
+  return {
+    failureId: doc.failureId,
+    dedupKey: doc.dedupKey,
+    category: doc.category,
+    severity: doc.severity,
+    resourceKind: doc.resourceKind,
+    resourceName: doc.resourceName,
+    resourceUid: doc.resourceUid ?? null,
+    namespace: doc.namespace,
+    deploymentName: doc.deploymentName ?? null,
+    status: doc.status,
+    message: doc.message,
+    occurrenceCount: doc.occurrenceCount ?? 1,
+    firstObservedAt: new Date(doc.firstObservedAt),
+    lastObservedAt: new Date(doc.lastObservedAt),
+    resolvedAt: doc.resolvedAt ? new Date(doc.resolvedAt) : null,
+    detectionLatencyMs: doc.detectionLatencyMs ?? null,
+    relatedExperimentId: doc.relatedExperimentId ?? null,
+    relatedIncidentId: doc.relatedIncidentId ?? null,
+    relatedRemediationId: doc.relatedRemediationId ?? null,
+    telemetry: doc.telemetry ?? {}
+  };
+}
+
+function toRemediationSummaryRecord(doc: Record<string, any>): RemediationSummaryRecord {
+  return {
+    remediationId: doc.remediationId,
+    failureId: doc.failureId,
+    failureCategory: doc.failureCategory,
+    namespace: doc.namespace,
+    targetKind: doc.targetKind,
+    targetName: doc.targetName,
+    deploymentName: doc.deploymentName ?? null,
+    strategy: doc.strategy,
+    status: doc.status,
+    attemptNumber: doc.attemptNumber ?? 1,
+    maxAttempts: doc.maxAttempts ?? 2,
+    triggeredBy: doc.triggeredBy ?? 'AUTONOMOUS',
+    startedAt: new Date(doc.startedAt),
+    completedAt: doc.completedAt ? new Date(doc.completedAt) : null,
+    durationMs: doc.durationMs ?? null,
+    message: doc.message,
+    verificationSummary: doc.verificationSummary ?? null
+  };
 }
 
 function cloneIncident(incident: IncidentRecord): IncidentRecord {

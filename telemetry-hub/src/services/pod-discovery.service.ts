@@ -11,6 +11,7 @@ import type {
   WorkloadRole
 } from '../types/kubernetes.types.js';
 import { nowUtc, parseUtcDate, toUtcIso } from '../utils/date.utils.js';
+import { parseCpuToMillicores, parseMemoryToBytes } from './resource-metrics.service.js';
 
 export interface PodFilterOptions {
   namespace?: string;
@@ -47,7 +48,8 @@ export class PodDiscoveryService {
     private readonly chaosSelector = config.chaosEngineSelector,
     private readonly victimDeploymentName = config.victimDeploymentName,
     private readonly chaosDeploymentName = config.chaosEngineDeploymentName,
-    private readonly defaultNamespace = config.kubernetesNamespace
+    private readonly defaultNamespace = config.kubernetesNamespace,
+    private readonly managedSelector = config.managedWorkloadSelector
   ) {
     this.victimPairs = parseSelector(victimSelector);
     this.chaosPairs = parseSelector(chaosSelector);
@@ -56,12 +58,18 @@ export class PodDiscoveryService {
   isMonitoredPodObject(rawPod: k8s.V1Pod): boolean {
     const labels = rawPod.metadata?.labels ?? {};
     const uid = rawPod.metadata?.uid;
+    const ns = rawPod.metadata?.namespace;
     if (uid && this.podsByUid.has(uid)) {
+      return true;
+    }
+    // Any Pod inside an explicitly opted-in auxiliary namespace (e.g. kubepulse-test) is monitored directly.
+    if (ns && ns !== this.defaultNamespace) {
       return true;
     }
     return (
       matchesSelector(labels, this.victimSelector) ||
-      matchesSelector(labels, this.chaosSelector)
+      matchesSelector(labels, this.chaosSelector) ||
+      matchesSelector(labels, this.managedSelector)
     );
   }
 
@@ -140,6 +148,23 @@ export class PodDiscoveryService {
     const restartCount = containerStates.reduce((sum, cs) => sum + cs.restartCount, 0);
     const lastTermination = containerStates.find((cs) => cs.lastTerminationReason !== null);
 
+    let cpuLimitSum = 0;
+    let hasCpuLimit = false;
+    let memLimitSum = 0;
+    let hasMemLimit = false;
+    for (const c of spec?.containers ?? []) {
+      const cLim = parseCpuToMillicores(c.resources?.limits?.cpu);
+      if (cLim !== null) {
+        cpuLimitSum += cLim;
+        hasCpuLimit = true;
+      }
+      const mLim = parseMemoryToBytes(c.resources?.limits?.memory);
+      if (mLim !== null) {
+        memLimitSum += mLim;
+        hasMemLimit = true;
+      }
+    }
+
     return {
       podUid: metadata?.uid ?? `${metadata?.namespace ?? this.defaultNamespace}/${metadata?.name ?? 'unknown'}`,
       name: metadata?.name ?? 'unknown',
@@ -160,6 +185,8 @@ export class PodDiscoveryService {
       containerStates,
       lastTerminationReason: lastTermination?.lastTerminationReason ?? null,
       lastTerminationExitCode: lastTermination?.lastTerminationExitCode ?? null,
+      cpuLimitMillicores: hasCpuLimit ? cpuLimitSum : null,
+      memoryLimitBytes: hasMemLimit ? memLimitSum : null,
       deletionTimestamp,
       lastObservedTimestamp: nowUtc().toISOString()
     };
@@ -205,7 +232,7 @@ export class PodDiscoveryService {
       paused: Boolean(spec?.paused),
       lastObservedTimestamp: nowUtc().toISOString()
     };
-    this.deploymentsByName.set(normalized.name, normalized);
+    this.deploymentsByName.set(`${normalized.namespace}/${normalized.name}`, normalized);
     return normalized;
   }
 
@@ -294,8 +321,26 @@ export class PodDiscoveryService {
     return this.podsByUid.get(podUid);
   }
 
-  getDeployment(name: string): MonitoredDeployment | null {
-    return this.deploymentsByName.get(name) ?? null;
+  getDeployment(name: string, namespace?: string): MonitoredDeployment | null {
+    if (namespace) {
+      return this.deploymentsByName.get(`${namespace}/${name}`) ?? null;
+    }
+    const defaultMatch = this.deploymentsByName.get(`${this.defaultNamespace}/${name}`);
+    if (defaultMatch) {
+      return defaultMatch;
+    }
+    for (const dep of this.deploymentsByName.values()) {
+      if (dep.name === name) {
+        return dep;
+      }
+    }
+    return null;
+  }
+
+  getDeployments(namespace?: string): MonitoredDeployment[] {
+    return Array.from(this.deploymentsByName.values())
+      .filter((d) => (namespace ? d.namespace === namespace : true))
+      .sort((a, b) => a.name.localeCompare(b.name));
   }
 
   getVictimDeployment(): MonitoredDeployment | null {

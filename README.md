@@ -525,3 +525,45 @@ Deploy MongoDB (`k8s/mongodb-statefulset.yaml`) and `telemetry-hub:1.0.0`, verif
 - [x] Least-privilege read-only RBAC (`k8s/telemetry-hub-rbac.yaml`) applied and verified on Minikube (`19/19` `kubectl auth can-i` assertions)
 - [x] Live Minikube + local MongoDB + Socket.IO E2E verified (`inc-d18b3897-a603-4769-9512-ac2d63ad1ac7` correlated to Chaos experiment `0c91dff0-8862-4372-8913-306c931e878a`, `RECOVERED` in `27688 ms`, persisted across restart; Phase 1 `13/13` & Phase 2 `10/10` regression passed)
 - [ ] Host Docker build (`telemetry-hub:1.0.0`), `mongo:7` pull, and in-cluster Pod rollout (`.\scripts\deploy-telemetry-hub.ps1` — blocked by sandbox TLS proxy; run on host terminal)
+
+---
+
+## 20. Phase 4 — Autonomous Self-Healing, Failure Intelligence & Operational Dashboard
+
+Phase 4 integrates Phases 1–3 into an autonomous Kubernetes resilience platform:
+
+1. **Multi-Mode Chaos (`chaos-engine`, `:8081`)** — Preserves Phase 2 `/api/chaos/kill-pod` and adds `/api/chaos/scenarios` (`POD_TERMINATION`, `REPLICA_DISRUPTION`, `CONTAINER_FAILURE`, `POD_RESTART`, `CPU_STRESS`, `MEMORY_STRESS`, `AVAILABILITY_DISRUPTION`) guarded by `confirmDestructive=true`, optional `X-KubePulse-Token`, namespace allowlists, `403` system/protected blocking, and an explicit `501` response for `NETWORK_DISRUPTION` on Minikube `kindnet`.
+2. **Observability & 11-Category Failure Detection (`telemetry-hub`, `:8082`)** — Watches Pods, Deployments, ReplicaSets, Events, Nodes, Namespaces, and live `metrics.k8s.io` CPU/Memory metrics (gracefully returning `metricsServerAvailable: false` with `null` values if unavailable), plus an HTTP app health probe (`VICTIM_HEALTH_CHECK_URL`) and `60s` Pod/Deployment startup-grace protection.
+3. **Autonomous Self-Healing (`remediation-engine`, `:8083`)** — Listens to Telemetry Hub (`failure:detected`, `failure:updated`, `failure:resolved` + fallback polling), evaluates bounded retries/cooldowns at both target and Deployment level, executes Kubernetes remediations (`RECREATE_UNHEALTHY_POD`, `RESTORE_DEPLOYMENT_REPLICAS`, `ROLLOUT_RESTART_DEPLOYMENT`, `ROLLBACK_DEPLOYMENT`) with `409 Conflict` optimistic-concurrency retries, independently verifies resulting K8s state, and escalates unrecoverable faults (`IMAGE_PULL_BACKOFF`, `NODE_NOT_READY`, exhausted retries, protected targets) without faking success.
+4. **Operational Dashboard (`dashboard/`, `:5173` / `:8080`)** — React + TypeScript UI driven directly by REST + Socket.IO telemetry, chaos capabilities/scenarios, and remediation policy controls.
+
+### Phase 4 Deployment, Verification & Live Minikube E2E
+
+```powershell
+# Verify RBAC, Kustomize, Metrics API, Chaos capabilities, Telemetry & Remediation health
+.\scripts\verify-phase4.ps1 -UseLocalStack
+
+# Execute live Minikube Tests 1-8 against isolated namespace kubepulse-test
+.\scripts\run-phase4-e2e.ps1
+
+# Deploy full Kubernetes manifests & build containers on Docker host
+.\scripts\deploy-phase4.ps1
+```
+
+Detailed documentation:
+- [docs/PHASE_4_ARCHITECTURE.md](file:///c:/Mugi/Projects/Kubepluse/docs/PHASE_4_ARCHITECTURE.md)
+- [docs/PHASE_4_SELF_HEALING.md](file:///c:/Mugi/Projects/Kubepluse/docs/PHASE_4_SELF_HEALING.md)
+- [docs/PHASE_4_TESTING.md](file:///c:/Mugi/Projects/Kubepluse/docs/PHASE_4_TESTING.md)
+- [remediation-engine/README.md](file:///c:/Mugi/Projects/Kubepluse/remediation-engine/README.md)
+- [dashboard/README.md](file:///c:/Mugi/Projects/Kubepluse/dashboard/README.md)
+
+### Phase 4 Completion Checklist
+
+- [x] Existing Phase 1–3 functionality preserved and verified against Minikube (`verify.ps1` 13/13, `verify-chaos-engine.ps1` 10/10, `verify-telemetry-hub.ps1` 14/14)
+- [x] `chaos-engine` multi-mode scenario orchestration + `403`/`501` boundary guards implemented & unit tested (`19/19` passing)
+- [x] `telemetry-hub` `metrics.k8s.io` observability + 11-category deduplicated failure classifier (`23/23` unit/integration tests passing)
+- [x] `remediation-engine` policy engine, K8s `409 Conflict` retry execution & independent recovery verification (`7/7` tests passing)
+- [x] React `dashboard/` built cleanly with zero TS/build errors and live browser verification (`4/4` tests passing)
+- [x] Least-privilege RBAC across all 3 backend ServiceAccounts + isolated `kubepulse-test` namespace verified via `kubectl auth can-i`
+- [x] Live Minikube Tests 1–8 (`run-phase4-e2e.ps1` `8/8 PASS`) + live `MEMORY_STRESS` OOM classification verified
+- [ ] Host Docker image rebuilds (`chaos-engine:1.0.0`, `telemetry-hub:1.0.0`, `remediation-engine:1.0.0`, `kubepulse-dashboard:1.0.0`) via `.\scripts\deploy-phase4.ps1` (external Docker Hub base pulls hit `auth.docker.io` x509 inside sandbox proxy; execute from Docker Desktop host terminal)

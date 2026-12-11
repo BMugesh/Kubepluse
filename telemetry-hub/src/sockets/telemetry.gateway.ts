@@ -1,18 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import type { Server as SocketIOServer, Socket } from 'socket.io';
 import type { DatabaseManager } from '../config/database.js';
-import type { IncidentRecord } from '../types/incident.types.js';
-import type { MonitoredPod } from '../types/kubernetes.types.js';
+import type { FailureRecord, IncidentRecord, RemediationSummaryRecord } from '../types/incident.types.js';
+import type { MonitoredPod, ResourceMetricsSnapshot } from '../types/kubernetes.types.js';
 import type {
   ClusterSnapshotPayload,
   MonitoringStatus,
   SocketEventEnvelope
 } from '../types/telemetry.types.js';
 import { createChildLogger } from '../utils/logger.js';
+import type { FailureClassifierService, FailureListener } from '../services/failure-classifier.service.js';
 import type { IncidentDetectionService, IncidentListener } from '../services/incident-detection.service.js';
+import type { IncidentPersistenceService } from '../services/incident-persistence.service.js';
 import type { KubernetesWatcherService, WatchEventListener } from '../services/kubernetes-watcher.service.js';
 import type { MetricsService } from '../services/metrics.service.js';
 import type { PodDiscoveryService } from '../services/pod-discovery.service.js';
+import type { ResourceMetricsService, ResourceObservationListener } from '../services/resource-metrics.service.js';
 import { TELEMETRY_SOCKET_EVENTS, type TelemetrySocketEventName } from './telemetry.events.js';
 
 const log = createChildLogger('TelemetryGateway');
@@ -25,17 +28,24 @@ const BLOCKED_COMMAND_EVENTS = new Set([
   'experiment:start'
 ]);
 
-export class TelemetryGateway implements WatchEventListener, IncidentListener {
+export class TelemetryGateway
+  implements WatchEventListener, IncidentListener, FailureListener, ResourceObservationListener
+{
   constructor(
     private readonly io: SocketIOServer,
     private readonly podDiscovery: PodDiscoveryService,
     private readonly incidentDetection: IncidentDetectionService,
     private readonly metricsService: MetricsService,
     private readonly watcherService: KubernetesWatcherService,
-    private readonly databaseManager: DatabaseManager
+    private readonly databaseManager: DatabaseManager,
+    private readonly failureClassifier?: FailureClassifierService,
+    private readonly resourceMetrics?: ResourceMetricsService,
+    private readonly persistenceService?: IncidentPersistenceService
   ) {
     this.watcherService.addListener(this);
     this.incidentDetection.addListener(this);
+    this.failureClassifier?.addListener(this);
+    this.resourceMetrics?.addListener(this);
     this.registerConnectionHandlers();
   }
 
@@ -44,16 +54,31 @@ export class TelemetryGateway implements WatchEventListener, IncidentListener {
     const chaosEngineDeployment = this.podDiscovery.getChaosEngineDeployment();
     const victimPods = this.podDiscovery.getVictimPods();
     const chaosEnginePods = this.podDiscovery.getChaosEnginePods();
+    const allPods = this.podDiscovery.getPods();
+    const deployments = this.podDiscovery.getDeployments();
+    const nodes = this.resourceMetrics?.getNodes() ?? [];
+    const namespaces = this.resourceMetrics?.getNamespaces() ?? [];
+    const activeFailures = this.failureClassifier?.getActiveFailures() ?? [];
+    let recentRemediations: RemediationSummaryRecord[] = [];
+    if (this.persistenceService && this.databaseManager.isConnected()) {
+      recentRemediations = await this.persistenceService.queryRemediations(20).catch(() => []);
+    }
     const metrics = await this.metricsService.getMetrics();
 
     return {
       victimPods,
       chaosEnginePods,
+      allPods,
       victimDeployment,
       chaosEngineDeployment,
+      deployments,
+      nodes,
+      namespaces,
       desiredReplicaCount: victimDeployment?.desiredReplicas ?? 0,
       readyReplicaCount: victimDeployment?.readyReplicas ?? victimPods.filter((p) => p.ready).length,
       activeIncidents: this.incidentDetection.getActiveIncidents(),
+      activeFailures,
+      recentRemediations,
       metrics,
       monitoring: this.watcherService.getStatus(),
       persistence: this.databaseManager.getStatus()
@@ -100,6 +125,35 @@ export class TelemetryGateway implements WatchEventListener, IncidentListener {
 
   onIncidentFailed(incident: IncidentRecord): void {
     this.broadcast(TELEMETRY_SOCKET_EVENTS.INCIDENT_FAILED, incident.incidentId, incident);
+    void this.broadcastMetrics();
+  }
+
+  onFailureDetected(failure: FailureRecord): void {
+    this.broadcast(TELEMETRY_SOCKET_EVENTS.FAILURE_DETECTED, failure.failureId, failure);
+    void this.broadcastMetrics();
+  }
+
+  onFailureUpdated(failure: FailureRecord): void {
+    this.broadcast(TELEMETRY_SOCKET_EVENTS.FAILURE_UPDATED, failure.failureId, failure);
+  }
+
+  onFailureResolved(failure: FailureRecord): void {
+    this.broadcast(TELEMETRY_SOCKET_EVENTS.FAILURE_RESOLVED, failure.failureId, failure);
+    void this.broadcastMetrics();
+  }
+
+  onResourcesUpdated(snapshot: ResourceMetricsSnapshot): void {
+    this.broadcast(TELEMETRY_SOCKET_EVENTS.RESOURCES_UPDATED, null, snapshot);
+    void this.failureClassifier?.evaluateResources(snapshot);
+    void this.broadcastMetrics();
+  }
+
+  onAppHealthChecked(result: { url: string; healthy: boolean; statusCode: number | null; detail: string }): void {
+    void this.failureClassifier?.evaluateAppHealth(result);
+  }
+
+  broadcastRemediationUpdate(remediation: RemediationSummaryRecord): void {
+    this.broadcast(TELEMETRY_SOCKET_EVENTS.REMEDIATION_UPDATED, remediation.remediationId, remediation);
     void this.broadcastMetrics();
   }
 

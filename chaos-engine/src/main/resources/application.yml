@@ -37,6 +37,24 @@ chaos:
   polling-interval-milliseconds: ${CHAOS_POLLING_INTERVAL_MS:1000}
   termination-grace-period-seconds: ${CHAOS_TERMINATION_GRACE_PERIOD_SECONDS:30}
   max-history-size: ${CHAOS_MAX_HISTORY_SIZE:50}
+  phase4:
+    allowed-namespaces:
+      - kubepulse
+      - kubepulse-test
+    protected-deployments:
+      - chaos-engine
+      - telemetry-hub
+      - remediation-engine
+      - mongodb
+    cors-origins:
+      - http://localhost:5173
+      - http://localhost:3000
+    fault-runner-image: ${CHAOS_FAULT_RUNNER_IMAGE:telemetry-hub:1.0.0}
+    max-duration-seconds: ${CHAOS_MAX_DURATION_SECONDS:180}
+    default-memory-mb: 64
+    max-memory-mb: 160
+    operator-token: ${CHAOS_OPERATOR_TOKEN:}
+    network-chaos-supported: ${CHAOS_NETWORK_SUPPORTED:false}
 
 logging:
   pattern:

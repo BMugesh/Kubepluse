@@ -14,3 +14,8 @@ resources:
   - telemetry-hub-rbac.yaml
   - telemetry-hub-deployment.yaml
   - telemetry-hub-service.yaml
+  - remediation-engine-rbac.yaml
+  - remediation-engine-deployment.yaml
+  - remediation-engine-service.yaml
+  - dashboard-deployment.yaml
+  - dashboard-service.yaml

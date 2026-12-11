@@ -62,8 +62,12 @@ spec:
               value: "chaos-engine"
             - name: CHAOS_ENGINE_URL
               value: "http://chaos-engine.kubepulse.svc.cluster.local:8081"
+            - name: REMEDIATION_ENGINE_URL
+              value: "http://remediation-engine.kubepulse.svc.cluster.local:8083"
+            - name: VICTIM_HEALTH_CHECK_URL
+              value: "http://victim-service.kubepulse.svc.cluster.local/api/status"
             - name: CORS_ORIGINS
-              value: "http://localhost:5173,http://localhost:3000"
+              value: "http://localhost:5173,http://localhost:8080,http://localhost:3000"
             - name: LOG_LEVEL
               value: "info"
           resources:

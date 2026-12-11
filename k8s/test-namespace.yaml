@@ -1,0 +1,102 @@
+# Isolated disposable namespace for Phase 4 live chaos, failure-detection, and remediation tests.
+# Keeps control-plane workloads and default/kube-system completely untouched.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubepulse-test
+  labels:
+    app.kubernetes.io/part-of: kubepulse
+    kubepulse.io/test-sandbox: "true"
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: telemetry-hub-test-observer
+  namespace: kubepulse-test
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: telemetry-hub-test-observer
+  namespace: kubepulse-test
+subjects:
+  - kind: ServiceAccount
+    name: telemetry-hub
+    namespace: kubepulse
+roleRef:
+  kind: Role
+  name: telemetry-hub-test-observer
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: chaos-engine-test-operator
+  namespace: kubepulse-test
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale"]
+    verbs: ["get", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: chaos-engine-test-operator
+  namespace: kubepulse-test
+subjects:
+  - kind: ServiceAccount
+    name: chaos-engine
+    namespace: kubepulse
+roleRef:
+  kind: Role
+  name: chaos-engine-test-operator
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: remediation-engine-test-operator
+  namespace: kubepulse-test
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale"]
+    verbs: ["get", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: remediation-engine-test-operator
+  namespace: kubepulse-test
+subjects:
+  - kind: ServiceAccount
+    name: remediation-engine
+    namespace: kubepulse
+roleRef:
+  kind: Role
+  name: remediation-engine-test-operator
+  apiGroup: rbac.authorization.k8s.io
